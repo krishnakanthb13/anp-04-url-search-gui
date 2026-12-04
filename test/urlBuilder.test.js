@@ -1,13 +1,19 @@
-import { buildSearchUrl, getUnsupportedFiltersForMode } from "../lib/builders/urlBuilder.js";
+import {
+    buildSearchUrl,
+    getUnsupportedFiltersForMode,
+    hasSupportedFiltersForMode
+} from "../lib/builders/urlBuilder.js";
 import {
     buildSearchUrl as barrelBuildSearchUrl,
-    getUnsupportedFiltersForMode as barrelGetUnsupported
+    getUnsupportedFiltersForMode as barrelGetUnsupported,
+    hasSupportedFiltersForMode as barrelHasSupportedFilters
 } from "../lib/builders/index.js";
 
 describe("urlBuilder — Happy Path", () => {
-    it("re-exports buildSearchUrl and getUnsupportedFiltersForMode from builders barrel", () => {
+    it("re-exports buildSearchUrl, getUnsupportedFiltersForMode, and hasSupportedFiltersForMode", () => {
         expect(barrelBuildSearchUrl).toBe(buildSearchUrl);
         expect(barrelGetUnsupported).toBe(getUnsupportedFiltersForMode);
+        expect(barrelHasSupportedFilters).toBe(hasSupportedFiltersForMode);
     });
 
     it("builds a full Notes URL with encoded groups, tags, and query", () => {
@@ -46,9 +52,27 @@ describe("urlBuilder — Happy Path", () => {
         expect(tasksUrl).toBe(
             "https://www.amplenote.com/notes/tasks?tag=urgent&references=task-note-1"
         );
-        expect(calendarUrl).toBe(
-            "https://www.amplenote.com/notes/calendar?references=note-abc%2C%5Enote-xyz"
-        );
+        expect(calendarUrl).toBe("https://www.amplenote.com/notes/calendar?references=note-abc");
+        expect(
+            getUnsupportedFiltersForMode({
+                taskOrnote: "calendar",
+                referenceUuidIn: ["note-abc"],
+                referenceUuidEx: ["note-xyz"]
+            })
+        ).toContain("Extra Note References");
+    });
+
+    it("reports whether any selected filter is representable in the URL for a mode", () => {
+        expect(hasSupportedFiltersForMode({ taskOrnote: "", searchTxt: "hi" })).toBe(true);
+        expect(
+            hasSupportedFiltersForMode({ taskOrnote: "calendar", groupArrayIn: ["archived"] })
+        ).toBe(false);
+        expect(
+            hasSupportedFiltersForMode({ taskOrnote: "calendar", referenceUuidIn: ["note-1"] })
+        ).toBe(true);
+        expect(
+            hasSupportedFiltersForMode({ taskOrnote: "calendar", referenceUuidEx: ["note-1"] })
+        ).toBe(false);
     });
 
     it("applies exactMatch and excludeSubtags when building URLs", () => {
@@ -83,6 +107,21 @@ describe("urlBuilder — Edge Cases", () => {
             "Tags",
             "Keyword"
         ]);
+    });
+
+    it("flags Extra Note References even when only reference names are provided", () => {
+        expect(
+            getUnsupportedFiltersForMode({
+                taskOrnote: "calendar",
+                referenceNameEx: ["Excluded Note"]
+            })
+        ).toContain("Extra Note References");
+        expect(
+            getUnsupportedFiltersForMode({
+                taskOrnote: "tasks",
+                referenceNameIn: ["Note A", "Note B"]
+            })
+        ).toContain("Extra Note References");
     });
 
     it("falls back to Notes base URL for unknown values or Object.prototype property names", () => {

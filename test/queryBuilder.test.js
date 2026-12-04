@@ -17,7 +17,9 @@ describe("queryBuilder — Happy Path", () => {
             searchTxt: "milestone"
         });
 
-        expect(query).toBe("group:archived,^deleted in:work,q4,^temp Roadmap ^Scratchpad milestone");
+        expect(query).toBe(
+            'group:archived,^deleted in:work,q4,^temp "Roadmap" ^"Scratchpad" milestone'
+        );
     });
 
     it("applies exactMatch quotes and excludeSubtags (^tag/) modifiers", () => {
@@ -67,12 +69,21 @@ describe("queryBuilder — Error Handling", () => {
 
 describe("queryBuilder — Regression", () => {
     it("does not emit leading or double spaces around note references", () => {
-        expect(buildSearchQuery({ referenceNameIn: ["Daily Note"] })).toBe("Daily Note");
+        expect(buildSearchQuery({ referenceNameIn: ["Daily Note"] })).toBe('"Daily Note"');
         expect(
             buildSearchQuery({
                 groupArrayIn: ["archived"],
                 referenceNameIn: ["Daily Note"]
             })
-        ).toBe("group:archived Daily Note");
+        ).toBe('group:archived "Daily Note"');
+    });
+
+    it("quotes multi-word and multiple note names and escapes embedded quotes", () => {
+        expect(
+            buildSearchQuery({
+                referenceNameIn: ["Project A", 'Note "B"'],
+                referenceNameEx: ["Archive Note"]
+            })
+        ).toBe('"Project A" "Note \\"B\\"" ^"Archive Note"');
     });
 });

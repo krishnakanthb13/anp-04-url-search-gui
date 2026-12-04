@@ -42,7 +42,7 @@ describe("reportBuilder — Happy Path", () => {
         const report = buildReportSummary(parsed, 'in:work,^work/ "budget"', url, fixedDate);
 
         expect(report).toContain(
-            '- Search Option: `in:work,^work/ "budget"` . (Works only for Notes Search).'
+            '- Search Option: `in:work,^work/ "budget"` (In-app search query for Tasks Search)'
         );
         expect(report).toContain(`- URL Option: [${url}](${url})`);
         expect(report).toContain("- Groups Included: archived");
@@ -65,8 +65,8 @@ describe("reportBuilder — Edge Cases", () => {
         const fixedDate = new Date(2026, 5, 15, 12, 0, 0);
         const report = buildReportSummary(null, "", null, fixedDate);
 
-        expect(report).toContain("- Search Option: None . (Works only for Notes Search).");
-        expect(report).toContain("- URL Option: []()");
+        expect(report).toContain("- Search Option: None (In-app search query for Notes Search)");
+        expect(report).toContain("- URL Option: None");
         expect(report).toContain("- Groups Included: None");
         expect(report).toContain("- Notes Included: None");
         expect(report).toContain("- Exact Keyword Match: No");
@@ -95,7 +95,51 @@ describe("reportBuilder — Regression", () => {
             fixedDate
         );
 
-        expect(report).toContain("- Search Option: `<script>alert('xss')</script>` .");
+        expect(report).toContain("- Search Option: `<script>alert('xss')</script>`");
         expect(report).not.toContain("- Search Option: <<script>");
+    });
+
+    it("escapes parentheses in the URL so the Markdown link is not truncated", () => {
+        const fixedDate = new Date(2026, 11, 4, 9, 0, 0);
+        const url = "https://www.amplenote.com/notes?query=budget%20(Q4)";
+        const report = buildReportSummary({ raw: {} }, "", url, fixedDate);
+
+        expect(report).toContain(
+            "- URL Option: [https://www.amplenote.com/notes?query=budget%20%28Q4%29]"
+        );
+        expect(report).not.toContain("%20(Q4)");
+    });
+
+    it("neutralizes newlines and pipes injected through raw report fields", () => {
+        const fixedDate = new Date(2026, 11, 4, 9, 0, 0);
+        const report = buildReportSummary(
+            {
+                raw: {
+                    searchTxt: "line1\n- injected",
+                    noteIn: { name: "A|B`C" },
+                    tagIn: ["work", "q4"]
+                }
+            },
+            "",
+            "https://www.amplenote.com/notes?",
+            fixedDate
+        );
+
+        expect(report).toContain("- Search Text: line1 - injected");
+        expect(report).toContain("- Notes Included: A\\|B'C");
+        expect(report).toContain("- Tags Included: work, q4");
+        expect(report).not.toContain("\n- injected");
+    });
+
+    it("reports unrecognized groups from parsed input", () => {
+        const fixedDate = new Date(2026, 11, 4, 9, 0, 0);
+        const report = buildReportSummary(
+            { raw: { groupIn: "archived, bogusGroup" }, unknownGroups: ["bogusGroup"] },
+            "",
+            "https://www.amplenote.com/notes?group=archived",
+            fixedDate
+        );
+
+        expect(report).toContain("- Unrecognized Groups (may not match): bogusGroup");
     });
 });

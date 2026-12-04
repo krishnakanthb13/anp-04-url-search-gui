@@ -1,44 +1,31 @@
 import { jest } from "@jest/globals";
 import plugin from "../url-search-gui.js";
 import { MESSAGES, REPORT_NOTE_CONFIG } from "../lib/constants.js";
+import { createMockApp as baseCreateMockApp } from "./helpers/createMockApp.js";
 
-const createMockApp = (overrides = {}) => ({
-    filterNotes: jest.fn().mockResolvedValue([{ uuid: "note-1", name: "Daily" }]),
-    prompt: jest
-        .fn()
-        .mockResolvedValue([
-            "archived",
-            "",
-            "",
-            "",
-            "work",
-            "",
-            null,
-            null,
-            "plan",
-            "",
-            false,
-            false,
-            ""
-        ]),
-    alert: jest.fn().mockResolvedValue(undefined),
-    createNote: jest.fn().mockResolvedValue("report-uuid"),
-    insertContent: jest.fn().mockResolvedValue(undefined),
-    navigate: jest.fn().mockResolvedValue(true),
-    context: {
-        replaceSelection: jest.fn().mockResolvedValue(undefined),
-        ...overrides.context
-    },
-    ...overrides,
-    ...(overrides.context
-        ? {
-              context: {
-                  replaceSelection: jest.fn().mockResolvedValue(undefined),
-                  ...overrides.context
-              }
-          }
-        : {})
-});
+const createMockApp = (overrides = {}) =>
+    baseCreateMockApp({
+        filterNotes: jest.fn().mockResolvedValue([{ uuid: "note-1", name: "Daily" }]),
+        prompt: jest
+            .fn()
+            .mockResolvedValue([
+                "archived",
+                "",
+                "",
+                "",
+                "work",
+                "",
+                null,
+                null,
+                "plan",
+                "",
+                false,
+                false,
+                ""
+            ]),
+        createNote: jest.fn().mockResolvedValue("report-uuid"),
+        ...overrides
+    });
 
 describe("URL-Search GUI Entry — Happy Path", () => {
     it("exports insertText.Hack handler", () => {
@@ -108,9 +95,10 @@ describe("URL-Search GUI Entry — Happy Path", () => {
             REPORT_NOTE_CONFIG.title,
             REPORT_NOTE_CONFIG.tags
         );
-        expect(app.insertContent).toHaveBeenCalledWith(
+        expect(app.insertNoteContent).toHaveBeenCalledWith(
             { uuid: "report-uuid" },
-            expect.stringContaining("https://www.amplenote.com/notes/tasks?tag=work")
+            expect.stringContaining("https://www.amplenote.com/notes/tasks?tag=work"),
+            { atEnd: true }
         );
         expect(app.alert).toHaveBeenCalledWith(MESSAGES.COMPLETED);
     });
@@ -232,6 +220,24 @@ describe("URL-Search GUI Entry — Edge Cases", () => {
         expect(app.alert).toHaveBeenCalledWith(MESSAGES.NO_MODE_MATCH);
         expect(app.navigate).not.toHaveBeenCalled();
     });
+
+    it("continues with empty note options when filterNotes fails", async () => {
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        const app = createMockApp({
+            filterNotes: jest.fn().mockRejectedValue(new Error("Network offline"))
+        });
+
+        try {
+            await plugin.insertText.Hack(app);
+        } finally {
+            errorSpy.mockRestore();
+        }
+
+        const [, options] = app.prompt.mock.calls[0];
+        expect(options.inputs[6].options).toEqual([]);
+        expect(options.inputs[7].options).toEqual([]);
+        expect(app.alert).toHaveBeenCalledWith(MESSAGES.COMPLETED);
+    });
 });
 
 describe("URL-Search GUI Entry — Error Handling", () => {
@@ -247,12 +253,14 @@ describe("URL-Search GUI Entry — Error Handling", () => {
 
     it("catches errors, logs to console.error, and alerts the error message", async () => {
         const app = createMockApp({
-            filterNotes: jest.fn().mockRejectedValue(new Error("Network offline"))
+            prompt: jest.fn().mockRejectedValue(new Error("Dialog closed"))
         });
 
         await plugin.insertText.Hack(app);
 
         expect(errorSpy).toHaveBeenCalled();
-        expect(app.alert).toHaveBeenCalledWith("Failed to fetch notes: Network offline");
+        expect(app.alert).toHaveBeenCalledWith(
+            "Failed to prompt search criteria: Dialog closed"
+        );
     });
 });
