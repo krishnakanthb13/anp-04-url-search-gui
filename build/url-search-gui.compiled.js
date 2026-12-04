@@ -100,10 +100,13 @@ var MODE_LABELS = {
 };
 var REPORT_NOTE_CONFIG = {
   title: "URL-Search Report",
-  tags: ["url-search-reports"]
+  tags: ["-reports/-url-search-reports"]
 };
+var GROUP_VALUES = new Set(
+  GROUP_OPTIONS.map((option) => option.value).filter((value) => Boolean(value))
+);
 var MESSAGES = {
-  CANCELLED: "Operation has been cancelled. Tata! Bye Bye! Cya!",
+  CANCELLED: "Search cancelled.",
   MISSING_FILTER: "Note: At least one of Optional Items (Group Include, Group Exclude, Tag Include, Tag Exclude, Note Include, Note Exclude, or Search Text) must be selected",
   NO_MODE_MATCH: "Selected filters are not supported in the chosen Search mode. Please adjust your filters or target mode.",
   COMPLETED: "URL and Search Query Executed based on your selection!"
@@ -115,15 +118,20 @@ function assertApp(app) {
     throw new TypeError("Amplenote app interface is required.");
   }
 }
+function buildWrappedError(context, error) {
+  const wrapped = new Error(`${context}: ${error?.message || String(error)}`);
+  wrapped.cause = error;
+  return wrapped;
+}
 async function fetchNoteHandles(app) {
   assertApp(app);
   try {
     const noteHandles = await app.filterNotes(void 0, "opened");
     const normalizedHandles = Array.isArray(noteHandles) ? noteHandles : [];
-    return [normalizedHandles, normalizedHandles];
+    return [normalizedHandles.slice(), normalizedHandles.slice()];
   } catch (error) {
-    console.error("[URL-Search GUI] Failed to fetch note handles:", error);
-    throw new Error(`Failed to fetch notes: ${error?.message || String(error)}`);
+    console.error("[URL-Search GUI] Failed to fetch note handles; continuing without note options:", error);
+    return [[], []];
   }
 }
 async function promptSearchCriteria(app, noteHandles, noteHandlesE = noteHandles) {
@@ -134,8 +142,7 @@ async function promptSearchCriteria(app, noteHandles, noteHandlesE = noteHandles
       inputs: buildPromptInputs(noteHandles ?? [], noteHandlesE ?? [])
     });
   } catch (error) {
-    console.error("[URL-Search GUI] Prompt failed:", error);
-    throw new Error(`Failed to prompt search criteria: ${error?.message || String(error)}`);
+    throw buildWrappedError("Failed to prompt search criteria", error);
   }
 }
 async function showAlert(app, message) {
@@ -154,7 +161,7 @@ async function executeSearchAction(app, actionResult, baseUrl, resultText) {
       if (!noteUUID) {
         throw new Error("Failed to create URL-Search Report note (missing note UUID).");
       }
-      await app.insertContent({ uuid: noteUUID }, resultText);
+      await insertReportContent(app, noteUUID, resultText);
       return;
     }
     if (actionResult === "open") {
@@ -170,18 +177,45 @@ async function executeSearchAction(app, actionResult, baseUrl, resultText) {
     if (typeof app.context?.replaceSelection !== "function") {
       throw new Error("Editor context replaceSelection is unavailable.");
     }
-    await app.context.replaceSelection(resultText);
+    const replaced = await app.context.replaceSelection(resultText);
+    if (replaced === false) {
+      throw new Error("Failed to insert report: the editor selection may have been lost.");
+    }
   } catch (error) {
-    console.error("[URL-Search GUI] Action execution failed:", error);
-    throw new Error(`Failed to execute search action: ${error?.message || String(error)}`);
+    throw buildWrappedError("Failed to execute search action", error);
   }
+}
+async function insertReportContent(app, noteUUID, resultText) {
+  const handle = { uuid: noteUUID };
+  if (typeof app.insertNoteContent === "function") {
+    await app.insertNoteContent(handle, resultText, { atEnd: true });
+    return;
+  }
+  if (typeof app.insertContent === "function") {
+    await app.insertContent(handle, resultText);
+    return;
+  }
+  throw new Error("Neither app.insertNoteContent nor app.insertContent is available.");
 }
 
 // anp-04-url-search-gui/lib/inputParser.js
 var BOOLEAN_OPERATOR_PATTERN = /\b(?:AND|OR|NOT)\b/;
+var CURRENT_INPUT_COUNT = 12;
+var LEGACY_NINE_INPUT_LENGTH = 9;
 function splitAndTrim(value) {
   if (typeof value !== "string") return [];
   return value.split(",").map((item) => item.trim()).filter(Boolean);
+}
+function normalizeTagList(value) {
+  const rawItems = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+  const tags = [];
+  for (const item of rawItems) {
+    if (typeof item !== "string") continue;
+    for (const tag of splitAndTrim(item)) {
+      if (!tags.includes(tag)) tags.push(tag);
+    }
+  }
+  return tags;
 }
 function mergeUniqueValues(primaryValue, extraValues = []) {
   const merged = [];
@@ -195,10 +229,10 @@ function mergeUniqueValues(primaryValue, extraValues = []) {
   return merged;
 }
 function formatSearchKeyword(searchTxt, exactMatch = false) {
-  if (typeof searchTxt !== "string" || searchTxt.length === 0) return "";
-  if (!exactMatch) return searchTxt;
+  if (typeof searchTxt !== "string") return "";
   const trimmed = searchTxt.trim();
   if (!trimmed) return "";
+  if (!exactMatch) return trimmed;
   const isAlreadyQuoted = trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2;
   if (isAlreadyQuoted || BOOLEAN_OPERATOR_PATTERN.test(trimmed)) {
     return trimmed;
@@ -206,12 +240,12 @@ function formatSearchKeyword(searchTxt, exactMatch = false) {
   return `"${trimmed}"`;
 }
 function resolveExcludedTags(tagsArrayIn, tagsArrayEx, excludeSubtags = false) {
-  const excluded = Array.isArray(tagsArrayEx) ? [...tagsArrayEx] : [];
-  if (!excludeSubtags || !Array.isArray(tagsArrayIn)) {
+  const excluded = normalizeTagList(tagsArrayEx);
+  if (!excludeSubtags) {
     return excluded;
   }
-  for (const tag of tagsArrayIn) {
-    if (typeof tag !== "string" || !tag || tag.endsWith("/")) continue;
+  for (const tag of normalizeTagList(tagsArrayIn)) {
+    if (!tag || tag.endsWith("/")) continue;
     const subtagPattern = `${tag}/`;
     if (!excluded.includes(subtagPattern)) {
       excluded.push(subtagPattern);
@@ -219,12 +253,21 @@ function resolveExcludedTags(tagsArrayIn, tagsArrayEx, excludeSubtags = false) {
   }
   return excluded;
 }
+function collectUnknownGroups(...groupLists) {
+  const unknown = [];
+  for (const group of groupLists.flat()) {
+    if (typeof group === "string" && group && !GROUP_VALUES.has(group) && !unknown.includes(group)) {
+      unknown.push(group);
+    }
+  }
+  return unknown;
+}
 function parseSearchInputs(result) {
   if (!Array.isArray(result)) {
     throw new TypeError("Prompt result must be an array.");
   }
-  const isTwelveInputTuple = result.length >= 12;
-  if (isTwelveInputTuple) {
+  const isCurrentTuple = result.length >= CURRENT_INPUT_COUNT;
+  if (isCurrentTuple) {
     const [
       groupInSelect,
       groupInExtra,
@@ -240,12 +283,12 @@ function parseSearchInputs(result) {
       excludeSubtags2,
       actionResult2
     ] = result;
-    const groupArrayIn = mergeUniqueValues(groupInSelect, splitAndTrim(groupInExtra));
-    const groupArrayEx = mergeUniqueValues(groupExSelect, splitAndTrim(groupExExtra));
+    const groupArrayIn2 = mergeUniqueValues(groupInSelect, splitAndTrim(groupInExtra));
+    const groupArrayEx2 = mergeUniqueValues(groupExSelect, splitAndTrim(groupExExtra));
     return {
       raw: {
-        groupIn: groupArrayIn.join(", "),
-        groupEx: groupArrayEx.join(", "),
+        groupIn: groupArrayIn2.join(", "),
+        groupEx: groupArrayEx2.join(", "),
         tagIn: tagIn2,
         tagEx: tagEx2,
         noteIn: noteIn2,
@@ -260,21 +303,24 @@ function parseSearchInputs(result) {
       searchTxt: searchTxt2,
       exactMatch: Boolean(exactMatch2),
       excludeSubtags: Boolean(excludeSubtags2),
-      groupArrayIn,
-      groupArrayEx,
-      tagsArrayIn: splitAndTrim(tagIn2),
-      tagsArrayEx: splitAndTrim(tagEx2),
+      groupArrayIn: groupArrayIn2,
+      groupArrayEx: groupArrayEx2,
+      unknownGroups: collectUnknownGroups(groupArrayIn2, groupArrayEx2),
+      tagsArrayIn: normalizeTagList(tagIn2),
+      tagsArrayEx: normalizeTagList(tagEx2),
       referenceUuidIn: splitAndTrim(noteIn2?.uuid),
       referenceUuidEx: splitAndTrim(noteEx2?.uuid),
       referenceNameIn: splitAndTrim(noteIn2?.name),
       referenceNameEx: splitAndTrim(noteEx2?.name)
     };
   }
-  const isLegacyNineTuple = result.length === 9 && typeof result[8] !== "boolean";
+  const isLegacyNineTuple = result.length === LEGACY_NINE_INPUT_LENGTH && typeof result[8] !== "boolean";
   const [groupIn, groupEx, tagIn, tagEx, noteIn, noteEx, searchTxt, taskOrnote] = result;
   const exactMatch = isLegacyNineTuple ? false : Boolean(result[8]);
   const excludeSubtags = isLegacyNineTuple ? false : Boolean(result[9]);
   const actionResult = isLegacyNineTuple ? result[8] : result[10];
+  const groupArrayIn = splitAndTrim(groupIn);
+  const groupArrayEx = splitAndTrim(groupEx);
   return {
     raw: {
       groupIn,
@@ -293,10 +339,11 @@ function parseSearchInputs(result) {
     searchTxt,
     exactMatch,
     excludeSubtags,
-    groupArrayIn: splitAndTrim(groupIn),
-    groupArrayEx: splitAndTrim(groupEx),
-    tagsArrayIn: splitAndTrim(tagIn),
-    tagsArrayEx: splitAndTrim(tagEx),
+    groupArrayIn,
+    groupArrayEx,
+    unknownGroups: collectUnknownGroups(groupArrayIn, groupArrayEx),
+    tagsArrayIn: normalizeTagList(tagIn),
+    tagsArrayEx: normalizeTagList(tagEx),
     referenceUuidIn: splitAndTrim(noteIn?.uuid),
     referenceUuidEx: splitAndTrim(noteEx?.uuid),
     referenceNameIn: splitAndTrim(noteIn?.name),
@@ -351,6 +398,11 @@ function buildEncodedParam(key, includeList, excludeList) {
   }
   return parts.length > 0 ? `${key}=${parts.join(ENCODED_COMMA)}` : null;
 }
+function buildReferencesParam(includeList) {
+  const includes = Array.isArray(includeList) ? includeList.filter((item) => typeof item === "string" && item) : [];
+  if (includes.length === 0) return null;
+  return `references=${encodeURIComponent(includes[0])}`;
+}
 function getUnsupportedFiltersForMode(parsed) {
   if (!parsed || typeof parsed !== "object") {
     throw new TypeError("Parsed search criteria object is required.");
@@ -363,28 +415,33 @@ function getUnsupportedFiltersForMode(parsed) {
     tagsArrayIn = [],
     tagsArrayEx = [],
     referenceUuidIn = [],
-    referenceUuidEx = []
+    referenceUuidEx = [],
+    referenceNameIn = [],
+    referenceNameEx = []
   } = parsed;
   const allowed = resolveSupportedParams(taskOrnote);
   const skipped = [];
+  const hasReferences = referenceUuidIn.length > 0 || referenceUuidEx.length > 0 || referenceNameIn.length > 0 || referenceNameEx.length > 0;
   if (!allowed.has("group") && (groupArrayIn.length > 0 || groupArrayEx.length > 0)) {
     skipped.push("Groups");
   }
   if (!allowed.has("tag") && (tagsArrayIn.length > 0 || tagsArrayEx.length > 0)) {
     skipped.push("Tags");
   }
-  if (!allowed.has("references") && (referenceUuidIn.length > 0 || referenceUuidEx.length > 0)) {
+  if (!allowed.has("references") && hasReferences) {
     skipped.push("Note References");
+  }
+  const hasExcludedRef = referenceUuidEx.length > 0 || referenceNameEx.length > 0;
+  const hasMultipleIncludedRefs = referenceUuidIn.length > 1 || referenceNameIn.length > 1;
+  if (allowed.has("references") && (hasExcludedRef || hasMultipleIncludedRefs)) {
+    skipped.push("Extra Note References");
   }
   if (!allowed.has("query") && typeof searchTxt === "string" && searchTxt.trim().length > 0) {
     skipped.push("Keyword");
   }
   return skipped;
 }
-function buildSearchUrl(parsed) {
-  if (!parsed || typeof parsed !== "object") {
-    throw new TypeError("Parsed search criteria object is required.");
-  }
+function collectUrlParams(parsed) {
   const {
     taskOrnote,
     searchTxt,
@@ -394,8 +451,7 @@ function buildSearchUrl(parsed) {
     groupArrayEx,
     tagsArrayIn,
     tagsArrayEx,
-    referenceUuidIn,
-    referenceUuidEx
+    referenceUuidIn
   } = parsed;
   const allowed = resolveSupportedParams(taskOrnote);
   const effectiveTagsEx = resolveExcludedTags(tagsArrayIn, tagsArrayEx, excludeSubtags);
@@ -403,12 +459,25 @@ function buildSearchUrl(parsed) {
   const params = [
     allowed.has("group") ? buildEncodedParam("group", groupArrayIn, groupArrayEx) : null,
     allowed.has("tag") ? buildEncodedParam("tag", tagsArrayIn, effectiveTagsEx) : null,
-    allowed.has("references") ? buildEncodedParam("references", referenceUuidIn, referenceUuidEx) : null
+    allowed.has("references") ? buildReferencesParam(referenceUuidIn) : null
   ].filter(Boolean);
   if (allowed.has("query") && formattedKeyword.length > 0) {
     params.push(`query=${encodeURIComponent(formattedKeyword)}`);
   }
-  return resolveBaseUrl(taskOrnote) + params.join("&");
+  return params;
+}
+function buildSearchUrl(parsed) {
+  if (!parsed || typeof parsed !== "object") {
+    throw new TypeError("Parsed search criteria object is required.");
+  }
+  const params = collectUrlParams(parsed);
+  return resolveBaseUrl(parsed.taskOrnote) + params.join("&");
+}
+function hasSupportedFiltersForMode(parsed) {
+  if (!parsed || typeof parsed !== "object") {
+    throw new TypeError("Parsed search criteria object is required.");
+  }
+  return collectUrlParams(parsed).length > 0;
 }
 
 // anp-04-url-search-gui/lib/builders/queryBuilder.js
@@ -421,6 +490,24 @@ function buildQueryClause(prefix, includeList, excludeList, separator) {
     parts.push(excludeList.map((item) => "^" + item).join(separator));
   }
   return parts.length > 0 ? `${prefix}${parts.join(separator)}` : null;
+}
+function quoteNoteName(name) {
+  if (typeof name !== "string") return "";
+  const trimmed = name.trim();
+  if (!trimmed) return "";
+  return `"${trimmed.replace(/"/g, '\\"')}"`;
+}
+function buildReferenceClause(includeList, excludeList) {
+  const parts = [];
+  if (Array.isArray(includeList) && includeList.length > 0) {
+    const includes = includeList.map(quoteNoteName).filter(Boolean);
+    if (includes.length > 0) parts.push(includes.join(" "));
+  }
+  if (Array.isArray(excludeList) && excludeList.length > 0) {
+    const excludes = excludeList.map(quoteNoteName).filter(Boolean).map((name) => `^${name}`);
+    if (excludes.length > 0) parts.push(excludes.join(" "));
+  }
+  return parts.length > 0 ? parts.join(" ") : null;
 }
 function buildSearchQuery(parsed) {
   if (!parsed || typeof parsed !== "object") {
@@ -442,7 +529,7 @@ function buildSearchQuery(parsed) {
   const clauses = [
     buildQueryClause("group:", groupArrayIn, groupArrayEx, ","),
     buildQueryClause("in:", tagsArrayIn, effectiveTagsEx, ","),
-    buildQueryClause("", referenceNameIn, referenceNameEx, " ")
+    buildReferenceClause(referenceNameIn, referenceNameEx)
   ].filter(Boolean);
   if (formattedKeyword.length > 0) {
     clauses.push(formattedKeyword);
@@ -452,6 +539,24 @@ function buildSearchQuery(parsed) {
 
 // anp-04-url-search-gui/lib/builders/reportBuilder.js
 var padTwoDigits = (value) => String(value).padStart(2, "0");
+function formatMarkdownUrl(url) {
+  if (url == null) return "";
+  return String(url).replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
+function toDisplayValue(value, fallback = "None") {
+  if (value == null) return fallback;
+  if (Array.isArray(value)) {
+    const joined = value.join(", ").trim();
+    return joined || fallback;
+  }
+  const text = String(value).trim();
+  return text || fallback;
+}
+function sanitizeInline(value, fallback = "None") {
+  const display = toDisplayValue(value, "");
+  if (!display) return fallback;
+  return display.replace(/[\r\n]+/g, " ").replace(/`/g, "'").replace(/\|/g, "\\|").trim() || fallback;
+}
 function formatDateTime(now = /* @__PURE__ */ new Date()) {
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
     throw new TypeError("A valid Date instance is required.");
@@ -481,29 +586,32 @@ function buildReportSummary(parsed, baseSearch, baseUrl, now = /* @__PURE__ */ n
     excludeSubtags
   } = parsed?.raw ?? {};
   const { currentDate, currentTime } = formatDateTime(now);
-  const safeUrl = baseUrl ?? "";
-  const urlFin = `[${safeUrl}](${safeUrl})`;
+  const markdownUrl = formatMarkdownUrl(baseUrl);
+  const urlFin = markdownUrl ? `[${markdownUrl}](${markdownUrl})` : "None";
   const rawSearch = String(baseSearch ?? "");
   const formattedSearch = rawSearch ? `\`${rawSearch.replace(/`/g, "'")}\`` : "None";
   const searchInLabel = Object.hasOwn(MODE_LABELS, taskOrnote) ? MODE_LABELS[taskOrnote] : MODE_LABELS[""];
   const skippedFilters = parsed ? getUnsupportedFiltersForMode(parsed) : [];
   const skippedLine = skippedFilters.length > 0 ? `
   - Skipped Filters (Unsupported in ${searchInLabel}): ${skippedFilters.join(", ")}` : "";
+  const unknownGroups = Array.isArray(parsed?.unknownGroups) ? parsed.unknownGroups : [];
+  const unknownLine = unknownGroups.length > 0 ? `
+  - Unrecognized Groups (may not match): ${unknownGroups.map((group) => sanitizeInline(group)).join(", ")}` : "";
   return `
 - Results:
-  - Search Option: ${formattedSearch} . (Works only for Notes Search).
+  - Search Option: ${formattedSearch} (In-app search query for ${searchInLabel} Search)
   - URL Option: ${urlFin}
 - Input Selections:
-  - Groups Included: ${groupIn || "None"}
-  - Groups Excluded: ${groupEx || "None"}
-  - Tags Included: ${tagIn || "None"}
-  - Tags Excluded: ${tagEx || "None"}
-  - Notes Included: ${noteIn?.name || "None"}
-  - Notes Excluded: ${noteEx?.name || "None"}
-  - Search Text: ${searchTxt || "None"}
+  - Groups Included: ${sanitizeInline(groupIn)}
+  - Groups Excluded: ${sanitizeInline(groupEx)}
+  - Tags Included: ${sanitizeInline(tagIn)}
+  - Tags Excluded: ${sanitizeInline(tagEx)}
+  - Notes Included: ${sanitizeInline(noteIn?.name)}
+  - Notes Excluded: ${sanitizeInline(noteEx?.name)}
+  - Search Text: ${sanitizeInline(searchTxt)}
   - Exact Keyword Match: ${exactMatch ? "Yes" : "No"}
   - Exclude Child Subtags: ${excludeSubtags ? "Yes" : "No"}
-  - Search In: ${searchInLabel}${skippedLine}
+  - Search In: ${searchInLabel}${skippedLine}${unknownLine}
   - Report Date & Time: ${currentDate} ${currentTime}
 `;
 }
@@ -524,18 +632,20 @@ var USG = {
           await showAlert(app, MESSAGES.MISSING_FILTER);
           return;
         }
-        const baseUrl = buildSearchUrl(parsed);
-        if (baseUrl.endsWith("?")) {
+        if (!hasSupportedFiltersForMode(parsed)) {
           await showAlert(app, MESSAGES.NO_MODE_MATCH);
           return;
         }
+        const baseUrl = buildSearchUrl(parsed);
         const baseSearch = buildSearchQuery(parsed);
         const resultText = buildReportSummary(parsed, baseSearch, baseUrl, /* @__PURE__ */ new Date());
         await executeSearchAction(app, parsed.actionResult, baseUrl, resultText);
         await showAlert(app, MESSAGES.COMPLETED);
       } catch (error) {
         console.error("[URL-Search GUI] Execution error:", error);
-        await showAlert(app, error?.message || String(error));
+        if (app && typeof app === "object") {
+          await showAlert(app, error?.message || String(error));
+        }
       }
     }
   }

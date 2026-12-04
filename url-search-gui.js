@@ -10,7 +10,12 @@ import {
     showAlert
 } from "./lib/amplenoteApi.js";
 import { hasAnyFilter, parseSearchInputs } from "./lib/inputParser.js";
-import { buildReportSummary, buildSearchQuery, buildSearchUrl } from "./lib/builders/index.js";
+import {
+    buildReportSummary,
+    buildSearchQuery,
+    buildSearchUrl,
+    hasSupportedFiltersForMode
+} from "./lib/builders/index.js";
 
 const USG = {
     insertText: {
@@ -29,11 +34,11 @@ const USG = {
                     return;
                 }
 
-                const baseUrl = buildSearchUrl(parsed);
-                if (baseUrl.endsWith("?")) {
+                if (!hasSupportedFiltersForMode(parsed)) {
                     await showAlert(app, MESSAGES.NO_MODE_MATCH);
                     return;
                 }
+                const baseUrl = buildSearchUrl(parsed);
 
                 const baseSearch = buildSearchQuery(parsed);
                 const resultText = buildReportSummary(parsed, baseSearch, baseUrl, new Date());
@@ -42,7 +47,9 @@ const USG = {
                 await showAlert(app, MESSAGES.COMPLETED);
             } catch (error) {
                 console.error("[URL-Search GUI] Execution error:", error);
-                await showAlert(app, error?.message || String(error));
+                if (app && typeof app === "object") {
+                    await showAlert(app, error?.message || String(error));
+                }
             }
         }
     }
