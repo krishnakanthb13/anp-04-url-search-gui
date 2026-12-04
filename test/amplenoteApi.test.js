@@ -2,7 +2,13 @@ import { jest } from "@jest/globals";
 import {
     executeSearchAction,
     fetchNoteHandles,
+    fetchTagList,
+    getEmbedStyleProperties,
+    navigateToSearchUrl,
+    openFullScreenViewer,
+    openPeekViewer,
     promptSearchCriteria,
+    setEmbedLoadingHTML,
     showAlert
 } from "../lib/amplenoteApi.js";
 import { PROMPT_ACTIONS, PROMPT_TITLE, REPORT_NOTE_CONFIG } from "../lib/constants.js";
@@ -193,5 +199,105 @@ describe("amplenoteApi — Error Handling", () => {
         await expect(executeSearchAction(app, undefined, "url", "txt")).rejects.toThrow(
             "the editor selection may have been lost"
         );
+    });
+});
+
+describe("amplenoteApi — Embed & GUI Helpers", () => {
+    it("fetchTagList sorts tags by noteCount desc then text and strips leading # from colors", async () => {
+        const app = createMockApp({
+            getTags: jest.fn().mockResolvedValue([
+                { text: "zeta", color: "#111111", noteCount: 2 },
+                { text: "alpha", color: "222222", noteCount: 10 },
+                { text: "beta", color: "#333333", noteCount: 2 },
+                { text: "   " }
+            ])
+        });
+
+        const tags = await fetchTagList(app);
+
+        expect(tags).toEqual([
+            { text: "alpha", color: "222222", noteCount: 10 },
+            { text: "beta", color: "333333", noteCount: 2 },
+            { text: "zeta", color: "111111", noteCount: 2 }
+        ]);
+    });
+
+    it("fetchTagList degrades to [] when getTags is unavailable or fails", async () => {
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const noFnApp = createMockApp({ getTags: undefined });
+            await expect(fetchTagList(noFnApp)).resolves.toEqual([]);
+
+            const failApp = createMockApp({ getTags: jest.fn().mockRejectedValue(new Error("boom")) });
+            await expect(fetchTagList(failApp)).resolves.toEqual([]);
+        } finally {
+            errorSpy.mockRestore();
+        }
+    });
+
+    it("navigateToSearchUrl validates Amplenote origin and handles navigate(false)", async () => {
+        const app = createMockApp();
+        await expect(
+            navigateToSearchUrl(app, "https://www.amplenote.com/notes?tag=work")
+        ).resolves.toBe(true);
+        expect(app.navigate).toHaveBeenCalledWith("https://www.amplenote.com/notes?tag=work");
+
+        await expect(navigateToSearchUrl(app, "https://evil.example.com")).rejects.toThrow(
+            "Refusing to navigate to unsupported URL"
+        );
+
+        const rejectedApp = createMockApp({ navigate: jest.fn().mockResolvedValue(false) });
+        await expect(
+            navigateToSearchUrl(rejectedApp, "https://www.amplenote.com/notes?tag=work")
+        ).rejects.toThrow("Navigation rejected");
+    });
+
+    it("openPeekViewer opens sidebar embed with options, falls back to numeric aspectRatio, and falls back to full screen on false", async () => {
+        const app = createMockApp();
+        await expect(openPeekViewer(app)).resolves.toBe(true);
+        expect(app.openSidebarEmbed).toHaveBeenCalledWith(
+            { id: "url-search-gui", aspectRatio: 1 },
+            { view: "peek" }
+        );
+
+        const legacyApp = createMockApp({
+            openSidebarEmbed: jest
+                .fn()
+                .mockRejectedValueOnce(new Error("options unsupported"))
+                .mockResolvedValueOnce(true)
+        });
+        await expect(openPeekViewer(legacyApp)).resolves.toBe(true);
+        expect(legacyApp.openSidebarEmbed).toHaveBeenNthCalledWith(2, 1, { view: "peek" });
+
+        const mobileApp = createMockApp({
+            openSidebarEmbed: jest.fn().mockResolvedValue(false)
+        });
+        await expect(openPeekViewer(mobileApp)).resolves.toBe(false);
+        expect(mobileApp.openEmbed).toHaveBeenCalledWith({ view: "fullscreen" });
+        expect(mobileApp.navigate).toHaveBeenCalledWith(
+            "https://www.amplenote.com/notes/plugins/plugin-uuid-123"
+        );
+    });
+
+    it("openFullScreenViewer throws when openEmbed is unavailable", async () => {
+        const app = createMockApp({ openEmbed: undefined });
+        await expect(openFullScreenViewer(app)).rejects.toThrow("app.openEmbed) is unavailable");
+    });
+
+    it("setEmbedLoadingHTML and getEmbedStyleProperties invoke context helpers safely", async () => {
+        const app = createMockApp();
+        setEmbedLoadingHTML(app, "<p>Loading</p>");
+        expect(app.context.setEmbedHTML).toHaveBeenCalledWith("<p>Loading</p>");
+        await expect(getEmbedStyleProperties(app)).resolves.toBe("--color-accent: #2563eb;");
+
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const failApp = createMockApp({
+                context: { getStyleProperties: jest.fn().mockRejectedValue(new Error("css fail")) }
+            });
+            await expect(getEmbedStyleProperties(failApp)).resolves.toBe("");
+        } finally {
+            errorSpy.mockRestore();
+        }
     });
 });

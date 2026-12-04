@@ -9,14 +9,24 @@ import { jest } from "@jest/globals";
 export function createMockApp(overrides = {}) {
     const base = {
         filterNotes: jest.fn().mockResolvedValue([{ uuid: "note-1", name: "Daily" }]),
+        getTags: jest.fn().mockResolvedValue([
+            { text: "work", color: "2563eb", noteCount: 12 },
+            { text: "personal", color: "#16a34a", noteCount: 4 }
+        ]),
         prompt: jest.fn().mockResolvedValue([]),
         alert: jest.fn().mockResolvedValue(undefined),
         createNote: jest.fn().mockResolvedValue("new-note-uuid"),
         insertNoteContent: jest.fn().mockResolvedValue(undefined),
         insertContent: jest.fn().mockResolvedValue(undefined),
         navigate: jest.fn().mockResolvedValue(true),
+        openSidebarEmbed: jest.fn().mockResolvedValue(true),
+        openEmbed: jest.fn().mockResolvedValue(undefined),
         context: {
-            replaceSelection: jest.fn().mockResolvedValue(undefined)
+            pluginUUID: "plugin-uuid-123",
+            renderEmbedTarget: "peekViewer",
+            replaceSelection: jest.fn().mockResolvedValue(undefined),
+            setEmbedHTML: jest.fn(),
+            getStyleProperties: jest.fn().mockResolvedValue("--color-accent: #2563eb;")
         }
     };
 

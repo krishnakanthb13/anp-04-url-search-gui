@@ -1,5 +1,6 @@
 import {
     BASE_URLS,
+    EMBED_CONFIG,
     GROUP_OPTIONS,
     GROUP_VALUES,
     MESSAGES,
@@ -68,6 +69,15 @@ describe("constants — Happy Path", () => {
         expect(GROUP_VALUES.has("taskLists")).toBe(true);
         expect(GROUP_VALUES.has("")).toBe(false);
         expect(GROUP_VALUES.has("not-a-group")).toBe(false);
+        expect(GROUP_OPTIONS.slice(1).every(opt => typeof opt.category === "string" && opt.category)).toBe(
+            true
+        );
+        expect(EMBED_CONFIG).toEqual({
+            id: "url-search-gui",
+            aspectRatio: 1,
+            pluginUrlPrefix: "https://www.amplenote.com/notes/plugins/",
+            allowedUrlPrefix: "https://www.amplenote.com/notes"
+        });
         expect(MESSAGES.CANCELLED).toBeTruthy();
         expect(MESSAGES.MISSING_FILTER).toBeTruthy();
         expect(MESSAGES.NO_MODE_MATCH).toBeTruthy();

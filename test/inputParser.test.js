@@ -1,4 +1,5 @@
 import {
+    buildCriteriaFromGuiPayload,
     formatSearchKeyword,
     hasAnyFilter,
     mergeUniqueValues,
@@ -294,5 +295,39 @@ describe("inputParser — Regression", () => {
             ""
         ]);
         expect(hasAnyFilter(commaOnly)).toBe(false);
+    });
+});
+
+describe("buildCriteriaFromGuiPayload", () => {
+    it("normalizes structured GUI arrays, note objects, and flags into standard parsed criteria", () => {
+        const parsed = buildCriteriaFromGuiPayload({
+            groupIn: ["archived", "custom-group"],
+            groupEx: "deleted",
+            tagIn: ["work", "finance/q4"],
+            tagEx: ["temp"],
+            noteIn: [{ uuid: "u1", name: "Roadmap" }],
+            noteEx: [{ uuid: "u2", name: "Archive" }],
+            searchTxt: "budget",
+            taskOrnote: "tasks",
+            exactMatch: true,
+            excludeSubtags: true
+        });
+
+        expect(parsed.groupArrayIn).toEqual(["archived", "custom-group"]);
+        expect(parsed.groupArrayEx).toEqual(["deleted"]);
+        expect(parsed.unknownGroups).toEqual(["custom-group"]);
+        expect(parsed.tagsArrayIn).toEqual(["work", "finance/q4"]);
+        expect(parsed.referenceUuidIn).toEqual(["u1"]);
+        expect(parsed.referenceNameIn).toEqual(["Roadmap"]);
+        expect(parsed.referenceUuidEx).toEqual(["u2"]);
+        expect(parsed.referenceNameEx).toEqual(["Archive"]);
+        expect(parsed.exactMatch).toBe(true);
+        expect(parsed.excludeSubtags).toBe(true);
+        expect(parsed.raw.noteIn).toEqual({ name: "Roadmap" });
+    });
+
+    it("throws TypeError when payload is missing or not an object", () => {
+        expect(() => buildCriteriaFromGuiPayload(null)).toThrow("GUI payload object is required.");
+        expect(() => buildCriteriaFromGuiPayload("bad")).toThrow("GUI payload object is required.");
     });
 });
