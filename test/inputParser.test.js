@@ -1,4 +1,11 @@
-import { hasAnyFilter, parseSearchInputs, splitAndTrim } from "../lib/inputParser.js";
+import {
+    formatSearchKeyword,
+    hasAnyFilter,
+    mergeUniqueValues,
+    parseSearchInputs,
+    resolveExcludedTags,
+    splitAndTrim
+} from "../lib/inputParser.js";
 
 describe("inputParser — Happy Path", () => {
     it("splitAndTrim splits comma-separated values and trims whitespace", () => {
@@ -9,16 +16,44 @@ describe("inputParser — Happy Path", () => {
         ]);
     });
 
-    it("parseSearchInputs extracts raw values, action, and normalized filter arrays", () => {
+    it("mergeUniqueValues combines dropdown selection and additional comma-separated entries without duplicates", () => {
+        expect(mergeUniqueValues("archived", ["taskLists", "archived", "today"])).toEqual([
+            "archived",
+            "taskLists",
+            "today"
+        ]);
+        expect(mergeUniqueValues("", ["untagged", "taskLists"])).toEqual(["untagged", "taskLists"]);
+    });
+
+    it("formatSearchKeyword wraps plain keywords when exactMatch is enabled", () => {
+        expect(formatSearchKeyword("apple", false)).toBe("apple");
+        expect(formatSearchKeyword("apple", true)).toBe('"apple"');
+        expect(formatSearchKeyword("project plan", true)).toBe('"project plan"');
+    });
+
+    it("resolveExcludedTags appends tag/ patterns for included tags when excludeSubtags is enabled", () => {
+        expect(resolveExcludedTags(["work", "personal"], ["archive"], true)).toEqual([
+            "archive",
+            "work/",
+            "personal/"
+        ]);
+        expect(resolveExcludedTags(["work"], ["archive"], false)).toEqual(["archive"]);
+    });
+
+    it("parseSearchInputs extracts 12-input tuple merging dropdown and additional groups", () => {
         const result = [
-            "archived, vault",
+            "archived",
+            "vault, archived, taskLists",
             "deleted",
+            "stale",
             "work, urgent",
             "personal",
             { uuid: "uuid-1", name: "Project A" },
             { uuid: "uuid-2", name: "Archive Note" },
             "quarterly review",
             "tasks",
+            true,
+            true,
             "new_note"
         ];
 
@@ -27,8 +62,12 @@ describe("inputParser — Happy Path", () => {
         expect(parsed.actionResult).toBe("new_note");
         expect(parsed.taskOrnote).toBe("tasks");
         expect(parsed.searchTxt).toBe("quarterly review");
-        expect(parsed.groupArrayIn).toEqual(["archived", "vault"]);
-        expect(parsed.groupArrayEx).toEqual(["deleted"]);
+        expect(parsed.exactMatch).toBe(true);
+        expect(parsed.excludeSubtags).toBe(true);
+        expect(parsed.groupArrayIn).toEqual(["archived", "vault", "taskLists"]);
+        expect(parsed.groupArrayEx).toEqual(["deleted", "stale"]);
+        expect(parsed.raw.groupIn).toBe("archived, vault, taskLists");
+        expect(parsed.raw.groupEx).toBe("deleted, stale");
         expect(parsed.tagsArrayIn).toEqual(["work", "urgent"]);
         expect(parsed.tagsArrayEx).toEqual(["personal"]);
         expect(parsed.referenceUuidIn).toEqual(["uuid-1"]);
@@ -38,9 +77,39 @@ describe("inputParser — Happy Path", () => {
     });
 
     it("hasAnyFilter returns true when at least one filter or search text is present", () => {
-        const withGroup = parseSearchInputs(["archived", "", "", "", null, null, "", "", ""]);
-        const withText = parseSearchInputs(["", "", "", "", null, null, "meeting", "", ""]);
+        const withGroup = parseSearchInputs([
+            "archived",
+            "",
+            "",
+            "",
+            "",
+            "",
+            null,
+            null,
+            "",
+            "",
+            false,
+            false,
+            ""
+        ]);
+        const withText = parseSearchInputs([
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            null,
+            null,
+            "meeting",
+            "",
+            false,
+            false,
+            ""
+        ]);
         const withNote = parseSearchInputs([
+            "",
+            "",
             "",
             "",
             "",
@@ -49,6 +118,8 @@ describe("inputParser — Happy Path", () => {
             null,
             "",
             "",
+            false,
+            false,
             ""
         ]);
 
@@ -67,8 +138,20 @@ describe("inputParser — Edge Cases", () => {
         expect(splitAndTrim("   ")).toEqual([]);
     });
 
-    it("parseSearchInputs handles partial note handles safely via optional chaining", () => {
-        const parsed = parseSearchInputs([
+    it("formatSearchKeyword preserves already-quoted terms and boolean operator expressions", () => {
+        expect(formatSearchKeyword('"apple"', true)).toBe('"apple"');
+        expect(formatSearchKeyword('"apple" AND "orange"', true)).toBe('"apple" AND "orange"');
+        expect(formatSearchKeyword("alpha OR beta", true)).toBe("alpha OR beta");
+        expect(formatSearchKeyword("   ", true)).toBe("");
+        expect(formatSearchKeyword(null, true)).toBe("");
+    });
+
+    it("resolveExcludedTags avoids duplicate tag/ entries and skips tags already ending in /", () => {
+        expect(resolveExcludedTags(["work", "work/"], ["work/"], true)).toEqual(["work/"]);
+    });
+
+    it("parseSearchInputs supports legacy 9-element and 10-input tuples and partial note handles", () => {
+        const legacyNine = parseSearchInputs([
             "",
             "",
             "",
@@ -79,11 +162,30 @@ describe("inputParser — Edge Cases", () => {
             "",
             "open"
         ]);
+        expect(legacyNine.actionResult).toBe("open");
+        expect(legacyNine.exactMatch).toBe(false);
+        expect(legacyNine.excludeSubtags).toBe(false);
+        expect(legacyNine.referenceUuidIn).toEqual(["only-uuid"]);
+        expect(legacyNine.referenceNameIn).toEqual([]);
+        expect(legacyNine.referenceUuidEx).toEqual([]);
+        expect(legacyNine.referenceNameEx).toEqual(["only-name"]);
 
-        expect(parsed.referenceUuidIn).toEqual(["only-uuid"]);
-        expect(parsed.referenceNameIn).toEqual([]);
-        expect(parsed.referenceUuidEx).toEqual([]);
-        expect(parsed.referenceNameEx).toEqual(["only-name"]);
+        const legacyTen = parseSearchInputs([
+            "archived",
+            "",
+            "work",
+            "",
+            null,
+            null,
+            "plan",
+            "",
+            true,
+            false,
+            "new_note"
+        ]);
+        expect(legacyTen.groupArrayIn).toEqual(["archived"]);
+        expect(legacyTen.exactMatch).toBe(true);
+        expect(legacyTen.actionResult).toBe("new_note");
     });
 
     it("hasAnyFilter returns false for null, non-objects, empty filters, or whitespace-only text", () => {
@@ -91,7 +193,21 @@ describe("inputParser — Edge Cases", () => {
         expect(hasAnyFilter(undefined)).toBe(false);
         expect(hasAnyFilter("string")).toBe(false);
 
-        const emptyParsed = parseSearchInputs(["", "", "", "", null, null, "   ", "", ""]);
+        const emptyParsed = parseSearchInputs([
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            null,
+            null,
+            "   ",
+            "",
+            false,
+            false,
+            ""
+        ]);
         expect(hasAnyFilter(emptyParsed)).toBe(false);
     });
 });
@@ -108,7 +224,21 @@ describe("inputParser — Regression", () => {
         expect(splitAndTrim("work, , urgent,")).toEqual(["work", "urgent"]);
         expect(splitAndTrim(" , , ")).toEqual([]);
 
-        const commaOnly = parseSearchInputs([" , ", "", ",,", "", null, null, "", "", ""]);
+        const commaOnly = parseSearchInputs([
+            "",
+            " , ",
+            "",
+            ",,",
+            "",
+            "",
+            null,
+            null,
+            "",
+            "",
+            false,
+            false,
+            ""
+        ]);
         expect(hasAnyFilter(commaOnly)).toBe(false);
     });
 });

@@ -13,7 +13,7 @@ const createMockApp = (overrides = {}) => ({
     alert: jest.fn().mockResolvedValue(undefined),
     createNote: jest.fn().mockResolvedValue("new-note-uuid"),
     insertContent: jest.fn().mockResolvedValue(undefined),
-    navigate: jest.fn().mockResolvedValue(undefined),
+    navigate: jest.fn().mockResolvedValue(true),
     context: {
         replaceSelection: jest.fn().mockResolvedValue(undefined),
         ...overrides.context
@@ -30,19 +30,20 @@ const createMockApp = (overrides = {}) => ({
 });
 
 describe("amplenoteApi — Happy Path", () => {
-    it("fetchNoteHandles queries app.filterNotes once and returns a matching tuple", async () => {
+    it("fetchNoteHandles queries app.filterNotes once sorted by opened and returns a matching tuple", async () => {
         const handles = [{ uuid: "u1", name: "Alpha" }];
         const app = createMockApp({ filterNotes: jest.fn().mockResolvedValue(handles) });
 
         const [inHandles, exHandles] = await fetchNoteHandles(app);
 
         expect(app.filterNotes).toHaveBeenCalledTimes(1);
+        expect(app.filterNotes).toHaveBeenCalledWith(undefined, "opened");
         expect(inHandles).toBe(handles);
         expect(exHandles).toBe(handles);
     });
 
     it("promptSearchCriteria calls app.prompt with PROMPT_TITLE, actions, and inputs", async () => {
-        const expected = ["archived", "", "", "", null, null, "test", "", "open"];
+        const expected = ["archived", "", "", "", null, null, "test", "", false, false, "open"];
         const handles = [{ uuid: "u1", name: "Alpha" }];
         const app = createMockApp({ prompt: jest.fn().mockResolvedValue(expected) });
 
@@ -104,8 +105,8 @@ describe("amplenoteApi — Edge Cases", () => {
         const app = createMockApp();
         await promptSearchCriteria(app, null);
         const [, options] = app.prompt.mock.calls[0];
-        expect(options.inputs[4].options).toEqual([]);
-        expect(options.inputs[5].options).toEqual([]);
+        expect(options.inputs[6].options).toEqual([]);
+        expect(options.inputs[7].options).toEqual([]);
     });
 
     it("showAlert coerces null/undefined message to empty string", async () => {
@@ -162,7 +163,7 @@ describe("amplenoteApi — Error Handling", () => {
         expect(errorSpy).toHaveBeenCalledTimes(1);
     });
 
-    it("throws contextual errors when noteUUID, baseUrl, or replaceSelection is missing", async () => {
+    it("throws contextual errors when noteUUID, baseUrl, navigate return value, or replaceSelection fails", async () => {
         const noNoteApp = createMockApp({ createNote: jest.fn().mockResolvedValue("") });
         await expect(executeSearchAction(noNoteApp, "new_note", "url", "txt")).rejects.toThrow(
             "missing note UUID"
@@ -172,6 +173,11 @@ describe("amplenoteApi — Error Handling", () => {
         await expect(executeSearchAction(app, "open", "", "txt")).rejects.toThrow(
             "generated search URL is empty"
         );
+
+        const rejectedNavApp = createMockApp({ navigate: jest.fn().mockResolvedValue(false) });
+        await expect(
+            executeSearchAction(rejectedNavApp, "open", "https://www.amplenote.com/notes?", "txt")
+        ).rejects.toThrow("Navigation rejected");
 
         const noContextApp = createMockApp({ context: { replaceSelection: null } });
         await expect(executeSearchAction(noContextApp, undefined, "url", "txt")).rejects.toThrow(
