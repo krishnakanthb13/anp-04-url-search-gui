@@ -2,12 +2,26 @@
 
 Build, preview, save, or directly open filtered Amplenote search URLs and in-app search queries across **Notes**, **Jots**, **Tasks**, and **Calendar** through either a guided prompt (`insertText`) or an interactive **Peek Viewer / Full Screen GUI** (`appOption`)—without memorizing query parameters or URL-encoding syntax.
 
+- **Install from Amplenote Plugin Directory:** [URL-Search GUI Plugin](https://www.amplenote.com/plugins/vewHxrqobCUGj2LUAYtdXGL1)
+- **Video Walkthrough:** [Watch on YouTube](https://youtu.be/8Kzep71umQw)
+
 ---
 
-## Quick Start (Manual Installation)
+## Installation
+
+- **Quick Install:** Install directly from the official Amplenote Plugin Directory: [URL-Search GUI Plugin](https://www.amplenote.com/plugins/vewHxrqobCUGj2LUAYtdXGL1).
+
+### Manual Installation
 
 1. **Create a Plugin Note**: In Amplenote, create a new note (for example, `URL-Search GUI`).
-2. **Add Metadata Table**: At the top of the note, add a two-column metadata table with `name` (e.g., `URL-Search GUI`) and `description` (zero `setting` rows are required).
+2. **Add Metadata Table**: At the top of the note, add a two-column metadata table (`name`, `description`, optional `icon`; zero `setting` rows are required):
+
+| Field | Value |
+| :--- | :--- |
+| `name` | URL-Search GUI |
+| `description` | Interactive Peek Viewer, Full Screen GUI, and prompt builder for Amplenote search links and queries |
+| `icon` | manage_search |
+
 3. **Insert Code Block**: Below the table, add a JavaScript code block (` ```javascript `).
 4. **Paste Compiled Bundle**: Copy the contents of [build/url-search-gui.compiled.js](build/url-search-gui.compiled.js) into the code block.
 5. **Activate**: Enable the plugin note under **Account Settings** → **Plugins**.
