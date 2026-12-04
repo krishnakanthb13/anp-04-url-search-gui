@@ -39,8 +39,10 @@ URL generation automatically scopes parameters to what each Amplenote view suppo
 
 If none of your chosen filters apply to the selected mode, the plugin alerts you instead of opening an unfiltered view; if partial filters are omitted for a mode, the report lists them under `Skipped Filters`.
 
+> **Note reference limitation:** the Amplenote API reference documents comma/`^` negation for **tag** filters only. To stay within the documented behavior, URLs use a single included note reference (`references=<uuid>`); additional included or excluded references are reported under `Skipped Filters` as `Extra Note References`.
+
 ### Actions
-- **Save to New Note** (`new_note`): Creates a note titled `URL-Search Report` tagged `["url-search-reports"]` and inserts the Markdown summary (backtick-wrapped search query, clickable search URL, included/excluded groups, tags, notes, modifiers, and timestamp).
+- **Save to New Note** (`new_note`): Creates a note titled `URL-Search Report` tagged `["-reports/-url-search-reports"]` and appends the Markdown summary (backtick-wrapped search query, clickable search URL, included/excluded groups, tags, notes, modifiers, and timestamp) using `app.insertNoteContent`.
 - **Open URL Directly** (`open`): Navigates directly to the constructed `https://www.amplenote.com/...` URL via `app.navigate()` and surfaces an error if navigation returns `false`.
 - **Submit (Default)**: Inserts the Markdown report summary at the current cursor/selection via `app.context.replaceSelection()`.
 
@@ -55,10 +57,10 @@ Zero configuration is required—this plugin reads no `app.settings` keys or env
 ## Development, Build & Testing
 
 - **Bundle**: `node esbuild.js 04` (outputs [build/url-search-gui.compiled.js](build/url-search-gui.compiled.js))
-- **Unit & Integration Tests** (62/62 passing across 7 suites):
+- **Unit & Integration Tests** (75/75 passing across 7 suites):
   - Windows PowerShell: `$env:NODE_OPTIONS="--experimental-vm-modules"; npx jest "anp-04-url-search-gui/test" --verbose`
   - POSIX / bash: `NODE_OPTIONS="--experimental-vm-modules" npx jest "anp-04-url-search-gui/test" --verbose`
-- **Format & Lint**: `npx prettier --check "anp-04-url-search-gui/url-search-gui.js" "anp-04-url-search-gui/lib/**/*.js" "anp-04-url-search-gui/test/*.js"` and `npx eslint "anp-04-url-search-gui/"`
+- **Format & Lint**: `npx prettier --check "anp-04-url-search-gui/url-search-gui.js" "anp-04-url-search-gui/lib/**/*.js" "anp-04-url-search-gui/test/**/*.js"` and `npx eslint "anp-04-url-search-gui/"`
 
 ---
 
@@ -71,21 +73,23 @@ anp-04-url-search-gui/
 ├── CODE_DOCUMENTATION.md         # Module-by-module technical reference
 ├── DESIGN_PHILOSOPHY.md          # Architectural principles and rationale
 ├── SECURITY.md                   # Security audit report
+├── ds.md                         # Bug/edge-case audit and fix status
 ├── build/
 │   └── url-search-gui.compiled.js# Amplenote-ready IIFE bundle
 ├── lib/
-│   ├── constants.js              # Prompt config, base URLs, mode maps, report defaults, messages
-│   ├── amplenoteApi.js           # Hardened app.* API wrappers
-│   ├── inputParser.js            # Pure prompt-tuple parsing, keyword/subtag normalization, validation
+│   ├── constants.js              # Prompt config, base URLs, mode maps, report defaults, messages, group values
+│   ├── amplenoteApi.js           # Hardened app.* API wrappers (graceful degradation, documented note insert)
+│   ├── inputParser.js            # Pure prompt-tuple parsing, tag/keyword/subtag normalization, validation
 │   └── builders/
 │       ├── index.js              # Barrel re-exporting all builders
 │       ├── urlBuilder.js         # Mode-aware Amplenote URL builder with URI encoding
 │       ├── queryBuilder.js       # In-app search query string builder
-│       └── reportBuilder.js      # Timestamp formatter and Markdown report builder
-└── test/                         # Jest suites, execution log, and test reports
+│       └── reportBuilder.js      # Timestamp formatter and Markdown-safe report builder
+└── test/                         # Jest suites, execution log, test reports, and test/helpers/
 ```
 
 - [CODE_DOCUMENTATION.md](CODE_DOCUMENTATION.md) — Detailed API and module reference
 - [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md) — Design rationale and tradeoffs
 - [SECURITY.md](SECURITY.md) — Security audit findings and verification status
+- [ds.md](ds.md) — Code audit: bugs, edge cases, fixes, and verification status
 - [test/url-search-gui.test.md](test/url-search-gui.test.md) — Latest Jest test report
