@@ -13,11 +13,18 @@ USG.insertText["Hack"](app)
   ├─► promptSearchCriteria(app, ...) ──► app.prompt(...) (null → alert CANCELLED)
   ├─► parseSearchInputs(result)      ──► normalized arrays, modifiers & raw values
   ├─► hasAnyFilter(parsed)           ──► false → alert MISSING_FILTER
-  ├─► buildSearchUrl(parsed)         ──► mode-scoped https://www.amplenote.com/notes...
-  │     └─► ends with "?" (no supported filters for mode) → alert NO_MODE_MATCH
-  ├─► buildSearchQuery(parsed)       ──► group:... in:... ...
-  ├─► buildReportSummary(...)        ──► Markdown summary with skipped-filter & modifier details
-  └─► executeSearchAction(app, ...)  ──► createNote+insertContent | navigate | replaceSelection
+  ├─► hasSupportedFiltersForMode()   ──► false → alert NO_MODE_MATCH
+  ├─► buildSearchUrl / Query / Report
+  └─► executeSearchAction(app, ...)  ──► createNote+insertNoteContent | navigate | replaceSelection
+
+USG.appOption["Search GUI (Peek Viewer)" | "Search GUI (Full Screen)"](app)
+  ├─► openPeekViewer(app) / openFullScreenViewer(app)
+  ├─► renderEmbed(app, ...args)      ──► loads notes, tags, theme vars → renderSearchGuiHtml()
+  └─► onEmbedCall(app, action, payload)
+        ├─► "preview"                ──► buildCriteriaFromGuiPayload() + builders → live URL/query
+        ├─► "navigate"               ──► navigateToSearchUrl() (origin-checked app.navigate)
+        ├─► "saveToNewNote" / "insertReport" ──► executeSearchAction()
+        └─► "openFullScreen"         ──► openFullScreenViewer()
 ```
 
 ---
@@ -25,17 +32,14 @@ USG.insertText["Hack"](app)
 ## Core Modules
 
 ### 1. Entry Point ([url-search-gui.js](url-search-gui.js))
-Exports `USG.insertText["Hack"](app)`:
-1. Fetches note handles once via `fetchNoteHandles(app)`.
-2. Opens the 12-input filter prompt via `promptSearchCriteria(app, noteHandles, noteHandlesE)`. If cancelled (`!result`), alerts `MESSAGES.CANCELLED` and exits.
-3. Parses the prompt tuple via `parseSearchInputs(result)` and checks `hasAnyFilter(parsed)` (otherwise alerts `MESSAGES.MISSING_FILTER`).
-4. Checks `hasSupportedFiltersForMode(parsed)`; if no selected filter is representable in the chosen mode, alerts `MESSAGES.NO_MODE_MATCH` and exits. Otherwise builds `baseUrl` via `buildSearchUrl(parsed)`.
-5. Builds `baseSearch` and `resultText` via `lib/builders/index.js`.
-6. Dispatches the selected action via `executeSearchAction(app, parsed.actionResult, baseUrl, resultText)` and notifies `MESSAGES.COMPLETED`.
-7. Catches any error, logs via `console.error`, and alerts `error?.message || String(error)`.
+Exports `USG.insertText["Hack"](app)`, `USG.appOption` (`"Search GUI (Peek Viewer)"`, `"Search GUI (Full Screen)"`), `renderEmbed(app, ...args)`, and `onEmbedCall(app, action, payload)`:
+1. **Prompt flow (`insertText["Hack"]`)**: Fetches note handles, opens the 12-input prompt, parses inputs, validates filters & mode support, builds URL/query/report, executes the chosen action, and alerts completion or wrapped error.
+2. **GUI launchers (`appOption`)**: Calls `openPeekViewer(app)` or `openFullScreenViewer(app)` and alerts on launch failures.
+3. **Embed renderer (`renderEmbed`)**: Sets an immediate loading state via `setEmbedLoadingHTML`, loads note handles, tags (`fetchTagList`), and theme variables (`getEmbedStyleProperties`) in parallel, detects `renderEmbedTarget` (`"peekViewer"` vs `"section"`), and returns `renderSearchGuiHtml(...)`.
+4. **Embed RPC bridge (`onEmbedCall`)**: Handles `"preview"` (live URL/query/warning state), `"navigate"` (`navigateToSearchUrl`), `"saveToNewNote"` / `"insertReport"` (`executeSearchAction`), and `"openFullScreen"`.
 
 ### 2. Constants ([lib/constants.js](lib/constants.js))
-- `PROMPT_TITLE`, `PROMPT_ACTIONS` (`"new_note"`, `"open"`), `GROUP_OPTIONS` (`None` + 18 categorized Amplenote group filters), `SEARCH_IN_OPTIONS` (`""`, `"jots"`, `"tasks"`, `"calendar"`).
+- `PROMPT_TITLE`, `PROMPT_ACTIONS` (`"new_note"`, `"open"`), `GROUP_OPTIONS` (`None` + 18 categorized Amplenote group filters with `category` metadata), `SEARCH_IN_OPTIONS` (`""`, `"jots"`, `"tasks"`, `"calendar"`), and `EMBED_CONFIG` (`id`, `aspectRatio`, `pluginUrlPrefix`, `allowedUrlPrefix`).
 - `buildPromptInputs(noteHandles, noteHandlesE = noteHandles)`: Builds the 12 Amplenote prompt input descriptors (include/exclude group dropdowns, optional additional-group comma-separated fields, tag pickers, note pickers, keyword input, `Search in` selector, and `Exact Keyword Match` / `Exclude Child Subtags` checkboxes).
 - `BASE_URLS`: Pinned HTTPS endpoints for `notes`, `jots`, `tasks`, and `calendar` (all prefixed with `https://www.amplenote.com/notes` for `app.navigate()` compatibility).
 - `MODE_SUPPORTED_PARAMS` & `MODE_LABELS`: Defines mode-specific URL parameter sets (`""`: `group/tag/query`, `jots`: `tag/query`, `tasks`: `tag/references/query`, `calendar`: `references`) and display names.
@@ -53,6 +57,10 @@ All exported functions guard `app` via `assertApp(app)` and wrap `app.*` calls i
   - `"open"`: Asserts a non-empty string `baseUrl`, awaits `app.navigate(baseUrl)`, and throws if `navigate` returns `false`.
   - Default: Asserts `typeof app.context?.replaceSelection === "function"`, calls it, and throws when it reports `false` (selection lost / invalid markdown) so the user is not told the insert succeeded.
   - Errors are wrapped with a contextual message and the original error attached as `cause`.
+- `fetchTagList(app)`: Safely queries `app.getTags()`, sorts by `noteCount` descending then `text`, and degrades to `[]` if unavailable or failing.
+- `navigateToSearchUrl(app, url)`: Validates that `url` begins with `EMBED_CONFIG.allowedUrlPrefix` (`https://www.amplenote.com/notes`) before calling `app.navigate(url)`.
+- `openPeekViewer(app)` & `openFullScreenViewer(app)`: Launch `app.openSidebarEmbed` (with numeric aspectRatio fallback and mobile fallback to `app.openEmbed`) and `app.openEmbed` + plugin note navigation.
+- `setEmbedLoadingHTML(app, html)` & `getEmbedStyleProperties(app)`: Wrap embed loading placeholders and CSS custom-property retrieval.
 
 ### 4. Input Parser ([lib/inputParser.js](lib/inputParser.js))
 - `splitAndTrim(value)`: Returns `[]` for non-strings; otherwise splits on `,`, trims each item, and drops empty tokens (`.filter(Boolean)`).
@@ -62,8 +70,13 @@ All exported functions guard `app` via `assertApp(app)` and wrap `app.*` calls i
 - `resolveExcludedTags(tagsArrayIn, tagsArrayEx, excludeSubtags = false)`: Normalizes tag inputs, then appends `tag/` for each included tag (when `excludeSubtags` is true and the tag does not already end with `/`), deduplicating against the excluded list.
 - `parseSearchInputs(result)`: Validates `Array.isArray(result)`, handles the current 12-input tuple (named `CURRENT_INPUT_COUNT`, with optional appended action) as well as legacy 9/10/11-element tuples, and extracts `raw`, `actionResult`, `taskOrnote`, `searchTxt`, `exactMatch`, `excludeSubtags`, normalized filter arrays, and `unknownGroups` (group values not in `GROUP_VALUES`).
 - `hasAnyFilter(parsed)`: Guards non-objects and checks whether any parsed filter list is non-empty or `searchTxt.trim().length > 0`.
+- `buildCriteriaFromGuiPayload(payload)`: Converts structured JSON from the embed UI (`groupIn/Ex`, `tagIn/Ex`, `noteIn/Ex`, `searchTxt`, `taskOrnote`, `exactMatch`, `excludeSubtags`) into the standard parsed criteria object.
 
-### 5. Builders ([lib/builders/](lib/builders/))
+### 5. UI Embed Modules ([lib/ui/](lib/ui/))
+- **[embedStyles.js](lib/ui/embedStyles.js)**: `sanitizeStyleProperties()` and `buildEmbedStyles()` inherit Amplenote CSS custom properties, define 8 `[data-theme="..."]` palettes (4 light: `light-teal`, `light-ocean`, `light-paper`, `light-lavender`; 4 dark: `dark-midnight`, `dark-obsidian`, `dark-nord`, `dark-forest`) with `@media (prefers-color-scheme: dark)` fallback, style `.usg-card.is-disabled`, and provide responsive single-column (`data-view="peek"`), sticky two-column (`data-view="fullscreen"`), `@container` (`460px`, `600px`), and `@media` (`640px`, `900px`, `980px`) layouts.
+- **[embedHtml.js](lib/ui/embedHtml.js)**: `EMBED_THEMES`, `escapeHtml()`, `serializeJsonForScript()`, and `renderSearchGuiHtml()` build the interactive Peek Viewer / Full Screen HTML document using DOM element creation (`textContent`, no dynamic `innerHTML`), `window.callAmplenotePlugin` for live previews and click-to-navigate links, mode-aware control disabling and automatic expand/collapse (`renderModeState(autoCollapse)`, `setCardControlsDisabled`, `syncDisabledControls`), persisted UI & filter state (`"usg_embed_state"` in guarded `localStorage` synced with host `initialState`/`saveUiState`/`resetState`), an 8-theme cycler (`"usg_embed_theme"`), quick-filter presets, Collapse All / Expand All toolbar controls, and keyboard shortcuts (`Ctrl/Cmd + Enter`, `Enter` in tag search, `Escape`).
+
+### 6. Builders ([lib/builders/](lib/builders/))
 Re-exported through [lib/builders/index.js](lib/builders/index.js):
 - **[urlBuilder.js](lib/builders/urlBuilder.js)**:
   - `buildSearchUrl(parsed)`: Resolves the target base URL via `Object.hasOwn(BASE_URLS, taskOrnote)`, applies `resolveExcludedTags` and `formatSearchKeyword`, scopes parameters using `MODE_SUPPORTED_PARAMS`, and encodes values with `encodeURIComponent()`, `ENCODED_COMMA` (`%2C`), and `ENCODED_EXCLUDE_PREFIX` (`%5E`).

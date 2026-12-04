@@ -1,6 +1,6 @@
 # URL-Search GUI Plugin
 
-Build, preview, save, or directly open filtered Amplenote search URLs and in-app search queries across **Notes**, **Jots**, **Tasks**, and **Calendar** through a guided prompt UI—without memorizing query parameters or URL-encoding syntax.
+Build, preview, save, or directly open filtered Amplenote search URLs and in-app search queries across **Notes**, **Jots**, **Tasks**, and **Calendar** through either a guided prompt (`insertText`) or an interactive **Peek Viewer / Full Screen GUI** (`appOption`)—without memorizing query parameters or URL-encoding syntax.
 
 ---
 
@@ -15,6 +15,13 @@ Build, preview, save, or directly open filtered Amplenote search URLs and in-app
 ---
 
 ## Features & Usage
+
+### `appOption`: Interactive GUI (Peek Viewer & Full Screen)
+Launch directly from Quick Open (`Ctrl-O` / `Cmd-O`) using either app-wide option:
+- **`Search GUI (Peek Viewer)`**: Opens the interactive Search Builder inside Amplenote's Peek Viewer sidebar (`app.openSidebarEmbed`, automatically falling back to Full Screen on mobile), with a **Full Screen** expand button in the header.
+- **`Search GUI (Full Screen)`**: Opens a dedicated two-column Search Builder & sticky Live Preview workspace (`app.openEmbed`).
+
+Both views include **mode-aware section disabling & automatic expand/collapse** (supported filter cards expand and stay interactive while unsupported ones disable and collapse as you switch between Notes, Jots, Tasks, and Calendar), **persistent filter & accordion state** across Amplenote note switches (host sandbox memory + guarded `localStorage`, cleared only on **Reset**, without flashing a loading screen after first render), an **8-theme cycler (4 light + 4 dark palettes)** persisted in `localStorage`, **Quick Presets** (`Untagged Tasks`, `Edited Today`, `Shared With Me`, `Active Plugins`, `Vault Notes`), **Collapse All / Expand All** section controls, keyboard shortcuts (`Ctrl/Cmd + Enter` to open link, `Enter` in tag search to add tags, `Escape` to clear status toasts), categorized multi-select group toggles, searchable tag suggestions (with colors & note counts from `app.getTags()`), searchable note pickers, `Exact Match` / `Exclude Child Subtags` switches, operator quick-insert pills (`"phrase"`, `AND`, `OR`, `NOT`, `( )`), a **clickable generated URL link** that navigates Amplenote directly (`app.navigate()`), and **Copy URL**, **Copy Query**, **Save to New Note**, **Insert in Note**, and **Reset** actions.
 
 ### `insertText`: `Hack`
 Invoke `{URL-Search GUI: Hack}` inside any Amplenote note to open the search filter prompt:
@@ -57,7 +64,7 @@ Zero configuration is required—this plugin reads no `app.settings` keys or env
 ## Development, Build & Testing
 
 - **Bundle**: `node esbuild.js 04` (outputs [build/url-search-gui.compiled.js](build/url-search-gui.compiled.js))
-- **Unit & Integration Tests** (75/75 passing across 7 suites):
+- **Unit & Integration Tests** (95/95 passing across 8 suites):
   - Windows PowerShell: `$env:NODE_OPTIONS="--experimental-vm-modules"; npx jest "anp-04-url-search-gui/test" --verbose`
   - POSIX / bash: `NODE_OPTIONS="--experimental-vm-modules" npx jest "anp-04-url-search-gui/test" --verbose`
 - **Format & Lint**: `npx prettier --check "anp-04-url-search-gui/url-search-gui.js" "anp-04-url-search-gui/lib/**/*.js" "anp-04-url-search-gui/test/**/*.js"` and `npx eslint "anp-04-url-search-gui/"`
@@ -77,9 +84,12 @@ anp-04-url-search-gui/
 ├── build/
 │   └── url-search-gui.compiled.js# Amplenote-ready IIFE bundle
 ├── lib/
-│   ├── constants.js              # Prompt config, base URLs, mode maps, report defaults, messages, group values
-│   ├── amplenoteApi.js           # Hardened app.* API wrappers (graceful degradation, documented note insert)
-│   ├── inputParser.js            # Pure prompt-tuple parsing, tag/keyword/subtag normalization, validation
+│   ├── constants.js              # Prompt config, base URLs, mode maps, embed config, group values
+│   ├── amplenoteApi.js           # Hardened app.* API wrappers (graceful degradation, embed launchers, note insert)
+│   ├── inputParser.js            # Pure prompt & GUI payload parsing, tag/keyword/subtag normalization
+│   ├── ui/
+│   │   ├── embedStyles.js        # Theme-aware responsive CSS for Peek Viewer & Full Screen embeds
+│   │   └── embedHtml.js          # Safe HTML/DOM generator for interactive Search GUI embeds
 │   └── builders/
 │       ├── index.js              # Barrel re-exporting all builders
 │       ├── urlBuilder.js         # Mode-aware Amplenote URL builder with URI encoding

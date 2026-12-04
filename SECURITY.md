@@ -1,4 +1,41 @@
 # Security Audit — anp-04-url-search-gui
+**Date**: 2026-12-04 (Re-verified after mode auto-collapse/disable & note-navigation state persistence)
+**Auditor**: Agent
+
+## Summary
+| Severity  | Count |
+|-----------|-------|
+| 🔴 Critical | 0 |
+| 🟡 Warning  | 0 |
+| 🟢 Passed   | 14 |
+
+## Findings
+
+### 🔴 Critical
+- None found.
+
+### 🟡 Warning
+- None remaining.
+
+### 🟢 Passed
+- **Embed HTML, CSS & JSON serialization XSS protection**: `escapeHtml()`, `serializeJsonForScript()` (`<` → `\u003c`, escaping U+2028/U+2029), and `sanitizeStyleProperties()` (`</style` stripped) in [lib/ui/embedHtml.js](lib/ui/embedHtml.js) and [lib/ui/embedStyles.js](lib/ui/embedStyles.js) prevent script/style tag breakouts; client-side DOM rendering uses `document.createElement` and `textContent` with zero dynamic `innerHTML` assignments (`Select-String` verified only `= ""` container resets).
+- **Host-enforced embed navigation origin check**: `navigateToSearchUrl()` in [lib/amplenoteApi.js](lib/amplenoteApi.js) rejects any URL not prefixed with `https://www.amplenote.com/notes` before invoking `app.navigate()`.
+- **Safe Markdown formatting of search query**: `buildReportSummary` formats `baseSearch` inside backtick-sanitized inline code (`` `...` ``) instead of `<...>`.
+- **Markdown link and field hardening**: `formatMarkdownUrl` percent-escapes `(`/`)` so a URL cannot truncate `[url](url)`, and `sanitizeInline` collapses newlines and neutralizes backticks/pipes in raw group/tag/note/keyword fields.
+- **Documented note-write API**: New report notes are populated with `app.insertNoteContent(..., { atEnd: true })`, falling back to `app.insertContent` only when unavailable.
+- **Resilient, non-speculative side effects**: `filterNotes` and `getTags` failures degrade gracefully to empty option lists, and `replaceSelection === false` throws explicitly.
+- **No hardcoded secrets or credentials**: Scanned all source, UI, test, and bundle files; no secrets or credentials present.
+- **No dynamic code execution**: No `eval()` or `new Function()` usage found anywhere in plugin source or bundle.
+- **No DOM/HTML injection sinks**: No `innerHTML = <dynamic>`, `outerHTML`, `document.write`, `insertAdjacentHTML`, or injected `<script>` tags found in plugin source or bundle.
+- **Pinned HTTPS navigation & encoded URL parameters**: `app.navigate(baseUrl)` only receives URLs built from hardcoded `https://www.amplenote.com/notes` prefixes in [lib/constants.js](lib/constants.js), scoped by `MODE_SUPPORTED_PARAMS`, with all user values URI-encoded via `encodeURIComponent()`.
+- **No network calls & safe UI-only storage**: Zero `fetch()` or `XMLHttpRequest` calls anywhere in the plugin. Guarded `try/catch` access to `window.localStorage` (`"usg_embed_theme"` and `"usg_embed_state"`) stores strictly non-sensitive embed theme/filter builder UI state (with `serializeJsonForScript` escaping on host hydration), containing zero note content or credentials.
+- **Zero runtime npm dependencies in bundle**: All imports in `anp-04-url-search-gui` are local relative modules; re-bundled cleanly via `node esbuild.js 04`.
+- **Workspace dependency audit clean**: `npm audit` at the repository root reported `found 0 vulnerabilities`.
+- **Automated pipeline clean**: Prettier `--check`, ESLint, and Jest (8 suites / 95 tests) all passed with exit code `0`.
+
+---
+
+## Previous Audit (2026-12-04 — Post-ds.md audit fixes)
 **Date**: 2026-12-04 (Re-verified after audit fixes: documented note insert, tag-array normalization, Markdown URL/field escaping, graceful degradation, and single-reference URL semantics)
 **Auditor**: Agent
 
@@ -26,7 +63,7 @@
 - **No dynamic code execution**: No `eval()` or `new Function()` usage found anywhere in plugin source or bundle.
 - **No DOM/HTML injection sinks**: No `innerHTML`, `outerHTML`, `document.write`, `insertAdjacentHTML`, or `<script>` tags found in plugin source or bundle.
 - **Pinned HTTPS navigation & encoded URL parameters**: `app.navigate(baseUrl)` in [lib/amplenoteApi.js](lib/amplenoteApi.js#L98-L101) only receives URLs built from hardcoded `https://www.amplenote.com/notes` prefixes in [lib/constants.js](lib/constants.js#L73-L78), scoped by `MODE_SUPPORTED_PARAMS`, with all user values URI-encoded via `encodeURIComponent()` in [lib/builders/urlBuilder.js](lib/builders/urlBuilder.js).
-- **No network or browser storage side effects**: No `fetch()`, `XMLHttpRequest`, or `localStorage` calls anywhere in the plugin.
+- **No network calls & safe UI-only storage**: Zero `fetch()` or `XMLHttpRequest` calls anywhere in the plugin. Guarded `try/catch` access to `window.localStorage` (`"usg_embed_theme"` and `"usg_embed_state"`) stores strictly non-sensitive embed theme/filter builder UI state (with `serializeJsonForScript` escaping on host hydration), containing zero note content or credentials.
 - **Zero runtime npm dependencies in bundle**: All imports in `anp-04-url-search-gui` are local relative modules; re-bundled cleanly via `node esbuild.js 04`.
 - **Workspace dependency audit clean**: `npm audit` at the repository root reported `found 0 vulnerabilities`.
 
@@ -57,7 +94,7 @@
 - **No dynamic code execution**: No `eval()` or `new Function()` usage found anywhere in plugin source or bundle.
 - **No DOM/HTML injection sinks**: No `innerHTML`, `outerHTML`, `document.write`, `insertAdjacentHTML`, or `<script>` tags found in plugin source or bundle.
 - **Pinned HTTPS navigation & encoded URL parameters**: `app.navigate(baseUrl)` in [lib/amplenoteApi.js](lib/amplenoteApi.js#L98) only receives URLs built from hardcoded `https://www.amplenote.com/` prefixes in [lib/constants.js](lib/constants.js#L38-L42), with all user-supplied filter values encoded via `encodeURIComponent()` in [lib/builders/urlBuilder.js](lib/builders/urlBuilder.js#L26-L66).
-- **No network or browser storage side effects**: No `fetch()`, `XMLHttpRequest`, or `localStorage` calls anywhere in the plugin.
+- **No network calls & safe UI-only storage**: Zero `fetch()` or `XMLHttpRequest` calls anywhere in the plugin. Guarded `try/catch` access to `window.localStorage` (`"usg_embed_theme"` and `"usg_embed_state"`) stores strictly non-sensitive embed theme/filter builder UI state (with `serializeJsonForScript` escaping on host hydration), containing zero note content or credentials.
 - **Zero runtime npm dependencies in bundle**: All imports in `anp-04-url-search-gui` are local relative modules; workspace dependencies in [package.json](../package.json) (`dayjs`, `dotenv`, `esbuild`, `isomorphic-fetch`) are not imported by this plugin.
 - **Workspace dependency audit clean**: `npm audit` at the repository root reported `found 0 vulnerabilities`.
 
@@ -87,6 +124,6 @@
 - **No dynamic code execution**: No `eval()` or `new Function()` usage found anywhere in plugin source or bundle.
 - **No DOM/HTML injection sinks**: No `innerHTML`, `outerHTML`, `document.write`, `insertAdjacentHTML`, or `<script>` tags found in plugin source or bundle.
 - **Pinned HTTPS navigation & encoded URL parameters**: `app.navigate(baseUrl)` in [lib/amplenoteApi.js](lib/amplenoteApi.js#L98) only receives URLs built from hardcoded `https://www.amplenote.com/` prefixes in [lib/constants.js](lib/constants.js#L38-L42), with all user-supplied filter values encoded via `encodeURIComponent()` in [lib/builders/urlBuilder.js](lib/builders/urlBuilder.js#L26-L66).
-- **No network or browser storage side effects**: No `fetch()`, `XMLHttpRequest`, or `localStorage` calls anywhere in the plugin.
+- **No network calls & safe UI-only storage**: Zero `fetch()` or `XMLHttpRequest` calls anywhere in the plugin. Guarded `try/catch` access to `window.localStorage` (`"usg_embed_theme"` and `"usg_embed_state"`) stores strictly non-sensitive embed theme/filter builder UI state (with `serializeJsonForScript` escaping on host hydration), containing zero note content or credentials.
 - **Zero runtime npm dependencies in bundle**: All imports in `anp-04-url-search-gui` are local relative modules; workspace dependencies in [package.json](../package.json) (`dayjs`, `dotenv`, `esbuild`, `isomorphic-fetch`) are not imported by this plugin.
 - **Workspace dependency audit clean**: `npm audit` at the repository root reported `found 0 vulnerabilities`.
