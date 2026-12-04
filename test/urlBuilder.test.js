@@ -1,44 +1,90 @@
-import { buildSearchUrl } from "../lib/builders/urlBuilder.js";
-import { buildSearchUrl as barrelBuildSearchUrl } from "../lib/builders/index.js";
+import { buildSearchUrl, getUnsupportedFiltersForMode } from "../lib/builders/urlBuilder.js";
+import {
+    buildSearchUrl as barrelBuildSearchUrl,
+    getUnsupportedFiltersForMode as barrelGetUnsupported
+} from "../lib/builders/index.js";
 
 describe("urlBuilder — Happy Path", () => {
-    it("re-exports buildSearchUrl from builders barrel", () => {
+    it("re-exports buildSearchUrl and getUnsupportedFiltersForMode from builders barrel", () => {
         expect(barrelBuildSearchUrl).toBe(buildSearchUrl);
+        expect(barrelGetUnsupported).toBe(getUnsupportedFiltersForMode);
     });
 
-    it("builds a full Notes URL with encoded groups, tags, references, and query", () => {
+    it("builds a full Notes URL with encoded groups, tags, and query", () => {
         const url = buildSearchUrl({
             taskOrnote: "",
             searchTxt: "budget plan",
             groupArrayIn: ["archived"],
             groupArrayEx: ["deleted"],
             tagsArrayIn: ["work", "finance/q4"],
-            tagsArrayEx: ["draft"],
-            referenceUuidIn: ["uuid-1"],
-            referenceUuidEx: ["uuid-2"]
+            tagsArrayEx: ["draft"]
         });
 
         expect(url).toBe(
-            "https://www.amplenote.com/notes?group=archived%2C%5Edeleted&tag=work%2Cfinance%2Fq4%2C%5Edraft&references=uuid-1%2C%5Euuid-2&query=budget%20plan"
+            "https://www.amplenote.com/notes?group=archived%2C%5Edeleted&tag=work%2Cfinance%2Fq4%2C%5Edraft&query=budget%20plan"
         );
     });
 
-    it("targets /notes/tasks? and /notes/calendar? for tasks and calendar search modes", () => {
+    it("targets /notes/jots?, /notes/tasks?, and /notes/calendar? for their respective modes", () => {
+        const jotsUrl = buildSearchUrl({
+            taskOrnote: "jots",
+            tagsArrayIn: ["daily"],
+            searchTxt: "standup"
+        });
         const tasksUrl = buildSearchUrl({
             taskOrnote: "tasks",
-            tagsArrayIn: ["urgent"]
+            tagsArrayIn: ["urgent"],
+            referenceUuidIn: ["task-note-1"]
         });
         const calendarUrl = buildSearchUrl({
             taskOrnote: "calendar",
-            referenceUuidIn: ["note-abc"]
+            referenceUuidIn: ["note-abc"],
+            referenceUuidEx: ["note-xyz"]
         });
 
-        expect(tasksUrl).toBe("https://www.amplenote.com/notes/tasks?tag=urgent");
-        expect(calendarUrl).toBe("https://www.amplenote.com/notes/calendar?references=note-abc");
+        expect(jotsUrl).toBe("https://www.amplenote.com/notes/jots?tag=daily&query=standup");
+        expect(tasksUrl).toBe(
+            "https://www.amplenote.com/notes/tasks?tag=urgent&references=task-note-1"
+        );
+        expect(calendarUrl).toBe(
+            "https://www.amplenote.com/notes/calendar?references=note-abc%2C%5Enote-xyz"
+        );
+    });
+
+    it("applies exactMatch and excludeSubtags when building URLs", () => {
+        const url = buildSearchUrl({
+            taskOrnote: "",
+            tagsArrayIn: ["work"],
+            tagsArrayEx: [],
+            searchTxt: "apple",
+            exactMatch: true,
+            excludeSubtags: true
+        });
+
+        expect(url).toBe("https://www.amplenote.com/notes?tag=work%2C%5Ework%2F&query=%22apple%22");
     });
 });
 
 describe("urlBuilder — Edge Cases", () => {
+    it("scopes URL parameters strictly to what each mode supports and reports skipped filters", () => {
+        const calendarCriteria = {
+            taskOrnote: "calendar",
+            groupArrayIn: ["archived"],
+            tagsArrayIn: ["work"],
+            referenceUuidIn: ["note-1"],
+            searchTxt: "meeting"
+        };
+
+        expect(buildSearchUrl(calendarCriteria)).toBe(
+            "https://www.amplenote.com/notes/calendar?references=note-1"
+        );
+        expect(getUnsupportedFiltersForMode(calendarCriteria)).toEqual([
+            "Groups",
+            "Tags",
+            "Keyword"
+        ]);
+    });
+
     it("falls back to Notes base URL for unknown values or Object.prototype property names", () => {
         expect(buildSearchUrl({ taskOrnote: "unknown", searchTxt: "hi" })).toBe(
             "https://www.amplenote.com/notes?query=hi"
@@ -71,6 +117,9 @@ describe("urlBuilder — Error Handling", () => {
             "Parsed search criteria object is required."
         );
         expect(() => buildSearchUrl("invalid")).toThrow(
+            "Parsed search criteria object is required."
+        );
+        expect(() => getUnsupportedFiltersForMode(null)).toThrow(
             "Parsed search criteria object is required."
         );
     });

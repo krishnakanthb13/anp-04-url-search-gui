@@ -4,11 +4,27 @@ import { MESSAGES, REPORT_NOTE_CONFIG } from "../lib/constants.js";
 
 const createMockApp = (overrides = {}) => ({
     filterNotes: jest.fn().mockResolvedValue([{ uuid: "note-1", name: "Daily" }]),
-    prompt: jest.fn().mockResolvedValue(["archived", "", "work", "", null, null, "plan", "", ""]),
+    prompt: jest
+        .fn()
+        .mockResolvedValue([
+            "archived",
+            "",
+            "",
+            "",
+            "work",
+            "",
+            null,
+            null,
+            "plan",
+            "",
+            false,
+            false,
+            ""
+        ]),
     alert: jest.fn().mockResolvedValue(undefined),
     createNote: jest.fn().mockResolvedValue("report-uuid"),
     insertContent: jest.fn().mockResolvedValue(undefined),
-    navigate: jest.fn().mockResolvedValue(undefined),
+    navigate: jest.fn().mockResolvedValue(true),
     context: {
         replaceSelection: jest.fn().mockResolvedValue(undefined),
         ...overrides.context
@@ -30,24 +46,60 @@ describe("URL-Search GUI Entry — Happy Path", () => {
         expect(typeof plugin.insertText?.Hack).toBe("function");
     });
 
-    it("inserts report summary into current selection by default", async () => {
-        const app = createMockApp();
+    it("inserts report summary with dropdown + additional groups, exactMatch, and excludeSubtags", async () => {
+        const app = createMockApp({
+            prompt: jest
+                .fn()
+                .mockResolvedValue([
+                    "archived",
+                    "taskLists",
+                    "",
+                    "",
+                    "work",
+                    "",
+                    null,
+                    null,
+                    "plan",
+                    "",
+                    true,
+                    true,
+                    ""
+                ])
+        });
 
         await plugin.insertText.Hack(app);
 
         expect(app.filterNotes).toHaveBeenCalledTimes(1);
         expect(app.context.replaceSelection).toHaveBeenCalledTimes(1);
         const [summary] = app.context.replaceSelection.mock.calls[0];
-        expect(summary).toContain("- Search Option: `group:archived in:work plan`");
         expect(summary).toContain(
-            "https://www.amplenote.com/notes?group=archived&tag=work&query=plan"
+            '- Search Option: `group:archived,taskLists in:work,^work/ "plan"`'
+        );
+        expect(summary).toContain(
+            "https://www.amplenote.com/notes?group=archived%2CtaskLists&tag=work%2C%5Ework%2F&query=%22plan%22"
         );
         expect(app.alert).toHaveBeenCalledWith(MESSAGES.COMPLETED);
     });
 
     it("saves report to a new note when action is new_note", async () => {
         const app = createMockApp({
-            prompt: jest.fn().mockResolvedValue(["", "", "work", "", null, null, "", "tasks", "new_note"])
+            prompt: jest
+                .fn()
+                .mockResolvedValue([
+                    "",
+                    "",
+                    "",
+                    "",
+                    "work",
+                    "",
+                    null,
+                    null,
+                    "",
+                    "tasks",
+                    false,
+                    false,
+                    "new_note"
+                ])
         });
 
         await plugin.insertText.Hack(app);
@@ -63,19 +115,55 @@ describe("URL-Search GUI Entry — Happy Path", () => {
         expect(app.alert).toHaveBeenCalledWith(MESSAGES.COMPLETED);
     });
 
-    it("navigates directly to the generated URL when action is open", async () => {
-        const app = createMockApp({
+    it("navigates directly to Jots or Calendar URLs when action is open", async () => {
+        const jotsApp = createMockApp({
             prompt: jest
                 .fn()
-                .mockResolvedValue(["", "", "", "", { uuid: "u1", name: "CalNote" }, null, "", "calendar", "open"])
+                .mockResolvedValue([
+                    "",
+                    "",
+                    "",
+                    "",
+                    "daily",
+                    "",
+                    null,
+                    null,
+                    "",
+                    "jots",
+                    false,
+                    false,
+                    "open"
+                ])
         });
+        await plugin.insertText.Hack(jotsApp);
+        expect(jotsApp.navigate).toHaveBeenCalledWith(
+            "https://www.amplenote.com/notes/jots?tag=daily"
+        );
 
-        await plugin.insertText.Hack(app);
-
-        expect(app.navigate).toHaveBeenCalledWith(
+        const calApp = createMockApp({
+            prompt: jest
+                .fn()
+                .mockResolvedValue([
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    { uuid: "u1", name: "CalNote" },
+                    null,
+                    "",
+                    "calendar",
+                    false,
+                    false,
+                    "open"
+                ])
+        });
+        await plugin.insertText.Hack(calApp);
+        expect(calApp.navigate).toHaveBeenCalledWith(
             "https://www.amplenote.com/notes/calendar?references=u1"
         );
-        expect(app.alert).toHaveBeenCalledWith(MESSAGES.COMPLETED);
+        expect(calApp.alert).toHaveBeenCalledWith(MESSAGES.COMPLETED);
     });
 });
 
@@ -93,12 +181,55 @@ describe("URL-Search GUI Entry — Edge Cases", () => {
 
     it("alerts missing-filter message and exits when all optional filters are empty", async () => {
         const app = createMockApp({
-            prompt: jest.fn().mockResolvedValue(["", " , ", "", "", null, null, "   ", "", "open"])
+            prompt: jest
+                .fn()
+                .mockResolvedValue([
+                    "",
+                    " , ",
+                    "",
+                    "",
+                    "",
+                    "",
+                    null,
+                    null,
+                    "   ",
+                    "",
+                    false,
+                    false,
+                    "open"
+                ])
         });
 
         await plugin.insertText.Hack(app);
 
         expect(app.alert).toHaveBeenCalledWith(MESSAGES.MISSING_FILTER);
+        expect(app.navigate).not.toHaveBeenCalled();
+    });
+
+    it("alerts mode-mismatch message when selected filters are unsupported in chosen mode", async () => {
+        const app = createMockApp({
+            prompt: jest
+                .fn()
+                .mockResolvedValue([
+                    "archived",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    null,
+                    null,
+                    "",
+                    "calendar",
+                    false,
+                    false,
+                    "open"
+                ])
+        });
+
+        await plugin.insertText.Hack(app);
+
+        expect(app.alert).toHaveBeenCalledWith(MESSAGES.NO_MODE_MATCH);
         expect(app.navigate).not.toHaveBeenCalled();
     });
 });

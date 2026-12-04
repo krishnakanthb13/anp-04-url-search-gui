@@ -19,6 +19,18 @@ describe("queryBuilder — Happy Path", () => {
 
         expect(query).toBe("group:archived,^deleted in:work,q4,^temp Roadmap ^Scratchpad milestone");
     });
+
+    it("applies exactMatch quotes and excludeSubtags (^tag/) modifiers", () => {
+        const query = buildSearchQuery({
+            tagsArrayIn: ["work"],
+            tagsArrayEx: [],
+            searchTxt: "apple",
+            exactMatch: true,
+            excludeSubtags: true
+        });
+
+        expect(query).toBe('in:work,^work/ "apple"');
+    });
 });
 
 describe("queryBuilder — Edge Cases", () => {
@@ -33,7 +45,13 @@ describe("queryBuilder — Edge Cases", () => {
         );
     });
 
-    it("ignores non-string searchTxt values", () => {
+    it("preserves boolean operators when exactMatch is enabled and ignores non-string searchTxt", () => {
+        expect(
+            buildSearchQuery({
+                searchTxt: '"apple" AND "orange"',
+                exactMatch: true
+            })
+        ).toBe('"apple" AND "orange"');
         expect(buildSearchQuery({ tagsArrayIn: ["work"], searchTxt: 123 })).toBe("in:work");
     });
 });
