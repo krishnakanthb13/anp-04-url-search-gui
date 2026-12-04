@@ -2,14 +2,14 @@ Test Report — URL-Search GUI (anp-04-url-search-gui)
 ==========================================================
 Date      : 2026-12-04
 Runner    : NODE_OPTIONS="--experimental-vm-modules" npx jest "anp-04-url-search-gui/test" --verbose --no-color
-Duration  : 7.58 s
+Duration  : 9.61 s
 Raw Log   : url-search-gui.test.log
 
 Summary
 -------
 Total test suites   : 7 PASS
-Total tests         : 62
-Passed              : 62 PASS
+Total tests         : 75
+Passed              : 75 PASS
 Failed              : 0
 Skipped             : 0
 Confidence Score    : 10/10
@@ -17,10 +17,10 @@ Regression Coverage : Yes
 
 Suite Breakdown
 ---------------
-- test/url-search-gui.test.js  :  8/8  PASS (Happy: 4, Edge: 3, Error: 1, Regression: 0)
-- test/amplenoteApi.test.js    : 13/13 PASS (Happy: 6, Edge: 3, Error: 4, Regression: 0)
+- test/url-search-gui.test.js  :  9/9  PASS (Happy: 4, Edge: 4, Error: 1, Regression: 0)
+- test/amplenoteApi.test.js    : 15/15 PASS (Happy: 7, Edge: 3, Error: 5, Regression: 0)
 - test/constants.test.js       :  5/5  PASS (Happy: 3, Edge: 2, Error: 0, Regression: 0)
-- test/inputParser.test.js     : 13/13 PASS (Happy: 6, Edge: 5, Error: 1, Regression: 1)
-- test/urlBuilder.test.js      :  9/9  PASS (Happy: 4, Edge: 4, Error: 1, Regression: 0)
-- test/queryBuilder.test.js    :  8/8  PASS (Happy: 3, Edge: 3, Error: 1, Regression: 1)
-- test/reportBuilder.test.js   :  6/6  PASS (Happy: 3, Edge: 1, Error: 1, Regression: 1)
+- test/inputParser.test.js     : 17/17 PASS (Happy: 7, Edge: 8, Error: 1, Regression: 1)
+- test/urlBuilder.test.js      : 11/11 PASS (Happy: 5, Edge: 5, Error: 1, Regression: 0)
+- test/queryBuilder.test.js    :  9/9  PASS (Happy: 3, Edge: 3, Error: 1, Regression: 2)
+- test/reportBuilder.test.js   :  9/9  PASS (Happy: 3, Edge: 1, Error: 1, Regression: 4)
