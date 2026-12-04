@@ -1,31 +1,102 @@
 (() => {
 // anp-04-url-search-gui/lib/constants.js
-var PROMPT_TITLE = "Enter your Search Filter criteria. >> Hit: Group Details: (FOLDERS):archived,deleted,vault,plugin, (NO-TAG):untagged, (SHARED):created,public,shared,shareReceived,notCreated,shareSent, (CREATION-DATE):thisWeek,today, (NOTES-CONTAIN-TASKS):taskLists, (LOW-LEVEL-QUERIES):saving,stale,indexing,";
+var PROMPT_TITLE = "Enter your Search Filter criteria. >> Hint: Group Details: (FOLDERS):archived,deleted,vault,plugin, (NO-TAG):untagged, (SHARED):created,public,shared,shareReceived,notCreated,shareSent, (CREATION-DATE):thisWeek,today, (NOTES-CONTAIN-TASKS):taskLists, (LOW-LEVEL-QUERIES):saving,stale,indexing";
 var PROMPT_ACTIONS = [
   { icon: "saved_search", label: "Save to New Note", value: "new_note" },
   { icon: "open_in_new", label: "Open URL Directly", value: "open" }
 ];
+var GROUP_OPTIONS = [
+  { label: "None", value: "" },
+  { label: "Folders: Archived", value: "archived" },
+  { label: "Folders: Deleted (Past 30 Days)", value: "deleted" },
+  { label: "Folders: Vault (Encrypted)", value: "vault" },
+  { label: "Folders: Active Plugin Notes", value: "plugin" },
+  { label: "Tags: Untagged", value: "untagged" },
+  { label: "People: Person Notes", value: "person" },
+  { label: "Shared: Created by Me", value: "created" },
+  { label: "Shared: Public URL", value: "public" },
+  { label: "Shared: Shared Notes", value: "shared" },
+  { label: "Shared: Shared with Me (shareReceived)", value: "shareReceived" },
+  { label: "Shared: Not Created by Me (notCreated)", value: "notCreated" },
+  { label: "Shared: Shared by Me (shareSent)", value: "shareSent" },
+  { label: "Date: Today", value: "today" },
+  { label: "Date: This Week", value: "thisWeek" },
+  { label: "Tasks: Notes Containing Tasks (taskLists)", value: "taskLists" },
+  { label: "Low-Level: Saving", value: "saving" },
+  { label: "Low-Level: Stale / Downloading", value: "stale" },
+  { label: "Low-Level: Indexing", value: "indexing" }
+];
 var SEARCH_IN_OPTIONS = [
-  { label: "Notes (Works w/ Tags, Groups)", value: "" },
-  { label: "Tasks (Works w/ Notes, Tags)", value: "tasks" },
+  { label: "Notes (Works w/ Tags, Groups, Keywords)", value: "" },
+  { label: "Jots (Works w/ Tags, Keywords)", value: "jots" },
+  { label: "Tasks (Works w/ Notes, Tags, Keywords)", value: "tasks" },
   { label: "Calendar (Works w/ Notes)", value: "calendar" }
 ];
 function buildPromptInputs(noteHandles, noteHandlesE = noteHandles) {
   return [
-    { label: "Enter Groups to Include (Only for Notes)", type: "string", placeholder: "CopyPaste the Groups from above" },
-    { label: "Enter Groups to Exclude (Only for Notes)", type: "string", placeholder: "CopyPaste the Groups from above" },
-    { label: "Select Tags to Include (Only for Notes, Tasks)", type: "tags", limit: 10, placeholder: "Enter tag/'s' (Max 3)" },
-    { label: "Select Tags to Exclude (Only for Notes, Tasks)", type: "tags", limit: 10, placeholder: "Enter tag/'s' (Max 3)" },
-    { label: "Select a Note to Include (Only for Calendar, Tasks)", type: "note", placeholder: "Select a Note", options: noteHandles },
-    { label: "Select a Note to Exclude (Only for Calendar, Tasks)", type: "note", placeholder: "Select a Note", options: noteHandlesE },
-    { label: "Enter keyword", type: "string", placeholder: "Partial / Full Keyword" },
-    { label: "Search in", type: "select", options: SEARCH_IN_OPTIONS }
+    { label: "Select Group to Include (Only for Notes)", type: "select", options: GROUP_OPTIONS },
+    {
+      label: "Additional Groups to Include (Optional, comma-separated)",
+      type: "string",
+      placeholder: "e.g. taskLists, thisWeek (for multiple groups)"
+    },
+    { label: "Select Group to Exclude (Only for Notes)", type: "select", options: GROUP_OPTIONS },
+    {
+      label: "Additional Groups to Exclude (Optional, comma-separated)",
+      type: "string",
+      placeholder: "e.g. deleted, stale (for multiple groups)"
+    },
+    {
+      label: "Select Tags to Include (Notes, Tasks, Jots)",
+      type: "tags",
+      limit: 10,
+      placeholder: "Enter tag(s) (Max 10)"
+    },
+    {
+      label: "Select Tags to Exclude (Notes, Tasks, Jots)",
+      type: "tags",
+      limit: 10,
+      placeholder: "Enter tag(s) (Max 10)"
+    },
+    {
+      label: "Select a Note to Include (Calendar, Tasks)",
+      type: "note",
+      placeholder: "Select a Note",
+      options: noteHandles
+    },
+    {
+      label: "Select a Note to Exclude (Calendar, Tasks)",
+      type: "note",
+      placeholder: "Select a Note",
+      options: noteHandlesE
+    },
+    {
+      label: "Enter keyword",
+      type: "string",
+      placeholder: 'Keyword, "exact phrase", or AND / OR / NOT'
+    },
+    { label: "Search in", type: "select", options: SEARCH_IN_OPTIONS },
+    { label: 'Exact Keyword Match (wrap in "...")', type: "checkbox" },
+    { label: "Exclude Child Subtags (^tag/)", type: "checkbox" }
   ];
 }
 var BASE_URLS = {
+  jots: "https://www.amplenote.com/notes/jots?",
   tasks: "https://www.amplenote.com/notes/tasks?",
   calendar: "https://www.amplenote.com/notes/calendar?",
   notes: "https://www.amplenote.com/notes?"
+};
+var MODE_SUPPORTED_PARAMS = {
+  "": /* @__PURE__ */ new Set(["group", "tag", "query"]),
+  jots: /* @__PURE__ */ new Set(["tag", "query"]),
+  tasks: /* @__PURE__ */ new Set(["tag", "references", "query"]),
+  calendar: /* @__PURE__ */ new Set(["references"])
+};
+var MODE_LABELS = {
+  "": "Notes",
+  jots: "Jots",
+  tasks: "Tasks",
+  calendar: "Calendar"
 };
 var REPORT_NOTE_CONFIG = {
   title: "URL-Search Report",
@@ -34,6 +105,7 @@ var REPORT_NOTE_CONFIG = {
 var MESSAGES = {
   CANCELLED: "Operation has been cancelled. Tata! Bye Bye! Cya!",
   MISSING_FILTER: "Note: At least one of Optional Items (Group Include, Group Exclude, Tag Include, Tag Exclude, Note Include, Note Exclude, or Search Text) must be selected",
+  NO_MODE_MATCH: "Selected filters are not supported in the chosen Search mode. Please adjust your filters or target mode.",
   COMPLETED: "URL and Search Query Executed based on your selection!"
 };
 
@@ -46,7 +118,7 @@ function assertApp(app) {
 async function fetchNoteHandles(app) {
   assertApp(app);
   try {
-    const noteHandles = await app.filterNotes();
+    const noteHandles = await app.filterNotes(void 0, "opened");
     const normalizedHandles = Array.isArray(noteHandles) ? noteHandles : [];
     return [normalizedHandles, normalizedHandles];
   } catch (error) {
@@ -89,7 +161,10 @@ async function executeSearchAction(app, actionResult, baseUrl, resultText) {
       if (!baseUrl || typeof baseUrl !== "string") {
         throw new Error("Cannot navigate: generated search URL is empty.");
       }
-      await app.navigate(baseUrl);
+      const navigated = await app.navigate(baseUrl);
+      if (navigated === false) {
+        throw new Error(`Navigation rejected for URL: ${baseUrl}`);
+      }
       return;
     }
     if (typeof app.context?.replaceSelection !== "function") {
@@ -103,20 +178,121 @@ async function executeSearchAction(app, actionResult, baseUrl, resultText) {
 }
 
 // anp-04-url-search-gui/lib/inputParser.js
+var BOOLEAN_OPERATOR_PATTERN = /\b(?:AND|OR|NOT)\b/;
 function splitAndTrim(value) {
   if (typeof value !== "string") return [];
   return value.split(",").map((item) => item.trim()).filter(Boolean);
+}
+function mergeUniqueValues(primaryValue, extraValues = []) {
+  const merged = [];
+  const primaryItems = splitAndTrim(primaryValue);
+  const extras = Array.isArray(extraValues) ? extraValues : [];
+  for (const item of [...primaryItems, ...extras]) {
+    if (typeof item === "string" && item && !merged.includes(item)) {
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+function formatSearchKeyword(searchTxt, exactMatch = false) {
+  if (typeof searchTxt !== "string" || searchTxt.length === 0) return "";
+  if (!exactMatch) return searchTxt;
+  const trimmed = searchTxt.trim();
+  if (!trimmed) return "";
+  const isAlreadyQuoted = trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2;
+  if (isAlreadyQuoted || BOOLEAN_OPERATOR_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  return `"${trimmed}"`;
+}
+function resolveExcludedTags(tagsArrayIn, tagsArrayEx, excludeSubtags = false) {
+  const excluded = Array.isArray(tagsArrayEx) ? [...tagsArrayEx] : [];
+  if (!excludeSubtags || !Array.isArray(tagsArrayIn)) {
+    return excluded;
+  }
+  for (const tag of tagsArrayIn) {
+    if (typeof tag !== "string" || !tag || tag.endsWith("/")) continue;
+    const subtagPattern = `${tag}/`;
+    if (!excluded.includes(subtagPattern)) {
+      excluded.push(subtagPattern);
+    }
+  }
+  return excluded;
 }
 function parseSearchInputs(result) {
   if (!Array.isArray(result)) {
     throw new TypeError("Prompt result must be an array.");
   }
-  const [groupIn, groupEx, tagIn, tagEx, noteIn, noteEx, searchTxt, taskOrnote, actionResult] = result;
+  const isTwelveInputTuple = result.length >= 12;
+  if (isTwelveInputTuple) {
+    const [
+      groupInSelect,
+      groupInExtra,
+      groupExSelect,
+      groupExExtra,
+      tagIn2,
+      tagEx2,
+      noteIn2,
+      noteEx2,
+      searchTxt2,
+      taskOrnote2,
+      exactMatch2,
+      excludeSubtags2,
+      actionResult2
+    ] = result;
+    const groupArrayIn = mergeUniqueValues(groupInSelect, splitAndTrim(groupInExtra));
+    const groupArrayEx = mergeUniqueValues(groupExSelect, splitAndTrim(groupExExtra));
+    return {
+      raw: {
+        groupIn: groupArrayIn.join(", "),
+        groupEx: groupArrayEx.join(", "),
+        tagIn: tagIn2,
+        tagEx: tagEx2,
+        noteIn: noteIn2,
+        noteEx: noteEx2,
+        searchTxt: searchTxt2,
+        taskOrnote: taskOrnote2,
+        exactMatch: Boolean(exactMatch2),
+        excludeSubtags: Boolean(excludeSubtags2)
+      },
+      actionResult: actionResult2,
+      taskOrnote: taskOrnote2,
+      searchTxt: searchTxt2,
+      exactMatch: Boolean(exactMatch2),
+      excludeSubtags: Boolean(excludeSubtags2),
+      groupArrayIn,
+      groupArrayEx,
+      tagsArrayIn: splitAndTrim(tagIn2),
+      tagsArrayEx: splitAndTrim(tagEx2),
+      referenceUuidIn: splitAndTrim(noteIn2?.uuid),
+      referenceUuidEx: splitAndTrim(noteEx2?.uuid),
+      referenceNameIn: splitAndTrim(noteIn2?.name),
+      referenceNameEx: splitAndTrim(noteEx2?.name)
+    };
+  }
+  const isLegacyNineTuple = result.length === 9 && typeof result[8] !== "boolean";
+  const [groupIn, groupEx, tagIn, tagEx, noteIn, noteEx, searchTxt, taskOrnote] = result;
+  const exactMatch = isLegacyNineTuple ? false : Boolean(result[8]);
+  const excludeSubtags = isLegacyNineTuple ? false : Boolean(result[9]);
+  const actionResult = isLegacyNineTuple ? result[8] : result[10];
   return {
-    raw: { groupIn, groupEx, tagIn, tagEx, noteIn, noteEx, searchTxt, taskOrnote },
+    raw: {
+      groupIn,
+      groupEx,
+      tagIn,
+      tagEx,
+      noteIn,
+      noteEx,
+      searchTxt,
+      taskOrnote,
+      exactMatch,
+      excludeSubtags
+    },
     actionResult,
     taskOrnote,
     searchTxt,
+    exactMatch,
+    excludeSubtags,
     groupArrayIn: splitAndTrim(groupIn),
     groupArrayEx: splitAndTrim(groupEx),
     tagsArrayIn: splitAndTrim(tagIn),
@@ -160,15 +336,50 @@ var ENCODED_EXCLUDE_PREFIX = "%5E";
 function resolveBaseUrl(taskOrnote) {
   return Object.hasOwn(BASE_URLS, taskOrnote) ? BASE_URLS[taskOrnote] : BASE_URLS.notes;
 }
+function resolveSupportedParams(taskOrnote) {
+  return Object.hasOwn(MODE_SUPPORTED_PARAMS, taskOrnote) ? MODE_SUPPORTED_PARAMS[taskOrnote] : MODE_SUPPORTED_PARAMS[""];
+}
 function buildEncodedParam(key, includeList, excludeList) {
   const parts = [];
   if (Array.isArray(includeList) && includeList.length > 0) {
     parts.push(includeList.map((item) => encodeURIComponent(item)).join(ENCODED_COMMA));
   }
   if (Array.isArray(excludeList) && excludeList.length > 0) {
-    parts.push(excludeList.map((item) => `${ENCODED_EXCLUDE_PREFIX}${encodeURIComponent(item)}`).join(ENCODED_COMMA));
+    parts.push(
+      excludeList.map((item) => `${ENCODED_EXCLUDE_PREFIX}${encodeURIComponent(item)}`).join(ENCODED_COMMA)
+    );
   }
   return parts.length > 0 ? `${key}=${parts.join(ENCODED_COMMA)}` : null;
+}
+function getUnsupportedFiltersForMode(parsed) {
+  if (!parsed || typeof parsed !== "object") {
+    throw new TypeError("Parsed search criteria object is required.");
+  }
+  const {
+    taskOrnote,
+    searchTxt,
+    groupArrayIn = [],
+    groupArrayEx = [],
+    tagsArrayIn = [],
+    tagsArrayEx = [],
+    referenceUuidIn = [],
+    referenceUuidEx = []
+  } = parsed;
+  const allowed = resolveSupportedParams(taskOrnote);
+  const skipped = [];
+  if (!allowed.has("group") && (groupArrayIn.length > 0 || groupArrayEx.length > 0)) {
+    skipped.push("Groups");
+  }
+  if (!allowed.has("tag") && (tagsArrayIn.length > 0 || tagsArrayEx.length > 0)) {
+    skipped.push("Tags");
+  }
+  if (!allowed.has("references") && (referenceUuidIn.length > 0 || referenceUuidEx.length > 0)) {
+    skipped.push("Note References");
+  }
+  if (!allowed.has("query") && typeof searchTxt === "string" && searchTxt.trim().length > 0) {
+    skipped.push("Keyword");
+  }
+  return skipped;
 }
 function buildSearchUrl(parsed) {
   if (!parsed || typeof parsed !== "object") {
@@ -177,6 +388,8 @@ function buildSearchUrl(parsed) {
   const {
     taskOrnote,
     searchTxt,
+    exactMatch = false,
+    excludeSubtags = false,
     groupArrayIn,
     groupArrayEx,
     tagsArrayIn,
@@ -184,13 +397,16 @@ function buildSearchUrl(parsed) {
     referenceUuidIn,
     referenceUuidEx
   } = parsed;
+  const allowed = resolveSupportedParams(taskOrnote);
+  const effectiveTagsEx = resolveExcludedTags(tagsArrayIn, tagsArrayEx, excludeSubtags);
+  const formattedKeyword = formatSearchKeyword(searchTxt, exactMatch);
   const params = [
-    buildEncodedParam("group", groupArrayIn, groupArrayEx),
-    buildEncodedParam("tag", tagsArrayIn, tagsArrayEx),
-    buildEncodedParam("references", referenceUuidIn, referenceUuidEx)
+    allowed.has("group") ? buildEncodedParam("group", groupArrayIn, groupArrayEx) : null,
+    allowed.has("tag") ? buildEncodedParam("tag", tagsArrayIn, effectiveTagsEx) : null,
+    allowed.has("references") ? buildEncodedParam("references", referenceUuidIn, referenceUuidEx) : null
   ].filter(Boolean);
-  if (typeof searchTxt === "string" && searchTxt.length > 0) {
-    params.push(`query=${encodeURIComponent(searchTxt)}`);
+  if (allowed.has("query") && formattedKeyword.length > 0) {
+    params.push(`query=${encodeURIComponent(formattedKeyword)}`);
   }
   return resolveBaseUrl(taskOrnote) + params.join("&");
 }
@@ -212,6 +428,8 @@ function buildSearchQuery(parsed) {
   }
   const {
     searchTxt,
+    exactMatch = false,
+    excludeSubtags = false,
     groupArrayIn,
     groupArrayEx,
     tagsArrayIn,
@@ -219,13 +437,15 @@ function buildSearchQuery(parsed) {
     referenceNameIn,
     referenceNameEx
   } = parsed;
+  const effectiveTagsEx = resolveExcludedTags(tagsArrayIn, tagsArrayEx, excludeSubtags);
+  const formattedKeyword = formatSearchKeyword(searchTxt, exactMatch);
   const clauses = [
     buildQueryClause("group:", groupArrayIn, groupArrayEx, ","),
-    buildQueryClause("in:", tagsArrayIn, tagsArrayEx, ","),
+    buildQueryClause("in:", tagsArrayIn, effectiveTagsEx, ","),
     buildQueryClause("", referenceNameIn, referenceNameEx, " ")
   ].filter(Boolean);
-  if (typeof searchTxt === "string" && searchTxt.length > 0) {
-    clauses.push(searchTxt);
+  if (formattedKeyword.length > 0) {
+    clauses.push(formattedKeyword);
   }
   return clauses.join(" ");
 }
@@ -248,12 +468,27 @@ function formatDateTime(now = /* @__PURE__ */ new Date()) {
   };
 }
 function buildReportSummary(parsed, baseSearch, baseUrl, now = /* @__PURE__ */ new Date()) {
-  const { groupIn, groupEx, tagIn, tagEx, searchTxt, taskOrnote } = parsed?.raw ?? {};
+  const {
+    groupIn,
+    groupEx,
+    tagIn,
+    tagEx,
+    noteIn,
+    noteEx,
+    searchTxt,
+    taskOrnote,
+    exactMatch,
+    excludeSubtags
+  } = parsed?.raw ?? {};
   const { currentDate, currentTime } = formatDateTime(now);
   const safeUrl = baseUrl ?? "";
   const urlFin = `[${safeUrl}](${safeUrl})`;
   const rawSearch = String(baseSearch ?? "");
   const formattedSearch = rawSearch ? `\`${rawSearch.replace(/`/g, "'")}\`` : "None";
+  const searchInLabel = Object.hasOwn(MODE_LABELS, taskOrnote) ? MODE_LABELS[taskOrnote] : MODE_LABELS[""];
+  const skippedFilters = parsed ? getUnsupportedFiltersForMode(parsed) : [];
+  const skippedLine = skippedFilters.length > 0 ? `
+  - Skipped Filters (Unsupported in ${searchInLabel}): ${skippedFilters.join(", ")}` : "";
   return `
 - Results:
   - Search Option: ${formattedSearch} . (Works only for Notes Search).
@@ -263,8 +498,12 @@ function buildReportSummary(parsed, baseSearch, baseUrl, now = /* @__PURE__ */ n
   - Groups Excluded: ${groupEx || "None"}
   - Tags Included: ${tagIn || "None"}
   - Tags Excluded: ${tagEx || "None"}
+  - Notes Included: ${noteIn?.name || "None"}
+  - Notes Excluded: ${noteEx?.name || "None"}
   - Search Text: ${searchTxt || "None"}
-  - Search Tasks: ${taskOrnote || "Notes"}
+  - Exact Keyword Match: ${exactMatch ? "Yes" : "No"}
+  - Exclude Child Subtags: ${excludeSubtags ? "Yes" : "No"}
+  - Search In: ${searchInLabel}${skippedLine}
   - Report Date & Time: ${currentDate} ${currentTime}
 `;
 }
@@ -286,6 +525,10 @@ var USG = {
           return;
         }
         const baseUrl = buildSearchUrl(parsed);
+        if (baseUrl.endsWith("?")) {
+          await showAlert(app, MESSAGES.NO_MODE_MATCH);
+          return;
+        }
         const baseSearch = buildSearchQuery(parsed);
         const resultText = buildReportSummary(parsed, baseSearch, baseUrl, /* @__PURE__ */ new Date());
         await executeSearchAction(app, parsed.actionResult, baseUrl, resultText);

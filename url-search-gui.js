@@ -30,6 +30,11 @@ const USG = {
                 }
 
                 const baseUrl = buildSearchUrl(parsed);
+                if (baseUrl.endsWith("?")) {
+                    await showAlert(app, MESSAGES.NO_MODE_MATCH);
+                    return;
+                }
+
                 const baseSearch = buildSearchQuery(parsed);
                 const resultText = buildReportSummary(parsed, baseSearch, baseUrl, new Date());
 
