@@ -1,6 +1,7 @@
 import {
     BASE_URLS,
     GROUP_OPTIONS,
+    GROUP_VALUES,
     MESSAGES,
     MODE_LABELS,
     MODE_SUPPORTED_PARAMS,
@@ -61,8 +62,12 @@ describe("constants — Happy Path", () => {
         expect(Array.from(MODE_SUPPORTED_PARAMS.jots)).toEqual(["tag", "query"]);
         expect(REPORT_NOTE_CONFIG).toEqual({
             title: "URL-Search Report",
-            tags: ["url-search-reports"]
+            tags: ["-reports/-url-search-reports"]
         });
+        expect(GROUP_VALUES.has("archived")).toBe(true);
+        expect(GROUP_VALUES.has("taskLists")).toBe(true);
+        expect(GROUP_VALUES.has("")).toBe(false);
+        expect(GROUP_VALUES.has("not-a-group")).toBe(false);
         expect(MESSAGES.CANCELLED).toBeTruthy();
         expect(MESSAGES.MISSING_FILTER).toBeTruthy();
         expect(MESSAGES.NO_MODE_MATCH).toBeTruthy();

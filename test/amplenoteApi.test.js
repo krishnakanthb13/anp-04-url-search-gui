@@ -6,28 +6,13 @@ import {
     showAlert
 } from "../lib/amplenoteApi.js";
 import { PROMPT_ACTIONS, PROMPT_TITLE, REPORT_NOTE_CONFIG } from "../lib/constants.js";
+import { createMockApp as baseCreateMockApp } from "./helpers/createMockApp.js";
 
-const createMockApp = (overrides = {}) => ({
-    filterNotes: jest.fn().mockResolvedValue([{ uuid: "u1", name: "Note 1" }]),
-    prompt: jest.fn().mockResolvedValue([]),
-    alert: jest.fn().mockResolvedValue(undefined),
-    createNote: jest.fn().mockResolvedValue("new-note-uuid"),
-    insertContent: jest.fn().mockResolvedValue(undefined),
-    navigate: jest.fn().mockResolvedValue(true),
-    context: {
-        replaceSelection: jest.fn().mockResolvedValue(undefined),
-        ...overrides.context
-    },
-    ...overrides,
-    ...(overrides.context
-        ? {
-              context: {
-                  replaceSelection: jest.fn().mockResolvedValue(undefined),
-                  ...overrides.context
-              }
-          }
-        : {})
-});
+const createMockApp = (overrides = {}) =>
+    baseCreateMockApp({
+        filterNotes: jest.fn().mockResolvedValue([{ uuid: "u1", name: "Note 1" }]),
+        ...overrides
+    });
 
 describe("amplenoteApi — Happy Path", () => {
     it("fetchNoteHandles queries app.filterNotes once sorted by opened and returns a matching tuple", async () => {
@@ -38,8 +23,10 @@ describe("amplenoteApi — Happy Path", () => {
 
         expect(app.filterNotes).toHaveBeenCalledTimes(1);
         expect(app.filterNotes).toHaveBeenCalledWith(undefined, "opened");
-        expect(inHandles).toBe(handles);
-        expect(exHandles).toBe(handles);
+        expect(inHandles).toEqual(handles);
+        expect(exHandles).toEqual(handles);
+        expect(inHandles).not.toBe(exHandles);
+        expect(inHandles).not.toBe(handles);
     });
 
     it("promptSearchCriteria calls app.prompt with PROMPT_TITLE, actions, and inputs", async () => {
@@ -73,6 +60,18 @@ describe("amplenoteApi — Happy Path", () => {
             REPORT_NOTE_CONFIG.title,
             REPORT_NOTE_CONFIG.tags
         );
+        expect(app.insertNoteContent).toHaveBeenCalledWith(
+            { uuid: "new-note-uuid" },
+            "REPORT",
+            { atEnd: true }
+        );
+        expect(app.insertContent).not.toHaveBeenCalled();
+    });
+
+    it("executeSearchAction falls back to insertContent when insertNoteContent is unavailable", async () => {
+        const app = createMockApp({ insertNoteContent: undefined });
+        await executeSearchAction(app, "new_note", "https://www.amplenote.com/notes?", "REPORT");
+
         expect(app.insertContent).toHaveBeenCalledWith({ uuid: "new-note-uuid" }, "REPORT");
     });
 
@@ -142,17 +141,19 @@ describe("amplenoteApi — Error Handling", () => {
         );
     });
 
-    it("wraps filterNotes and prompt failures with contextual error messages", async () => {
+    it("degrades gracefully on filterNotes failure and wraps prompt failures with a cause", async () => {
+        const filterError = new Error("DB error");
         const app = createMockApp({
-            filterNotes: jest.fn().mockRejectedValue(new Error("DB error")),
+            filterNotes: jest.fn().mockRejectedValue(filterError),
             prompt: jest.fn().mockRejectedValue(new Error("Dialog closed"))
         });
 
-        await expect(fetchNoteHandles(app)).rejects.toThrow("Failed to fetch notes: DB error");
-        await expect(promptSearchCriteria(app, [])).rejects.toThrow(
-            "Failed to prompt search criteria: Dialog closed"
-        );
-        expect(errorSpy).toHaveBeenCalledTimes(2);
+        await expect(fetchNoteHandles(app)).resolves.toEqual([[], []]);
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+
+        const promptError = await promptSearchCriteria(app, []).catch(error => error);
+        expect(promptError.message).toBe("Failed to prompt search criteria: Dialog closed");
+        expect(promptError.cause).toBeInstanceOf(Error);
     });
 
     it("logs alert errors without throwing", async () => {
@@ -182,6 +183,15 @@ describe("amplenoteApi — Error Handling", () => {
         const noContextApp = createMockApp({ context: { replaceSelection: null } });
         await expect(executeSearchAction(noContextApp, undefined, "url", "txt")).rejects.toThrow(
             "replaceSelection is unavailable"
+        );
+    });
+
+    it("throws when replaceSelection reports false so the user is not told it succeeded", async () => {
+        const app = createMockApp({
+            context: { replaceSelection: jest.fn().mockResolvedValue(false) }
+        });
+        await expect(executeSearchAction(app, undefined, "url", "txt")).rejects.toThrow(
+            "the editor selection may have been lost"
         );
     });
 });

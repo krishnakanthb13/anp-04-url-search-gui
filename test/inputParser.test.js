@@ -2,6 +2,7 @@ import {
     formatSearchKeyword,
     hasAnyFilter,
     mergeUniqueValues,
+    normalizeTagList,
     parseSearchInputs,
     resolveExcludedTags,
     splitAndTrim
@@ -14,6 +15,14 @@ describe("inputParser — Happy Path", () => {
             "deleted",
             "vault"
         ]);
+    });
+
+    it("normalizeTagList accepts comma-separated strings and arrays (type:tags may return either)", () => {
+        expect(normalizeTagList("work, q4 ,work")).toEqual(["work", "q4"]);
+        expect(normalizeTagList(["work", "q4"])).toEqual(["work", "q4"]);
+        expect(normalizeTagList(["work, q4", "urgent"])).toEqual(["work", "q4", "urgent"]);
+        expect(normalizeTagList(null)).toEqual([]);
+        expect(normalizeTagList(["", "  "])).toEqual([]);
     });
 
     it("mergeUniqueValues combines dropdown selection and additional comma-separated entries without duplicates", () => {
@@ -148,6 +157,51 @@ describe("inputParser — Edge Cases", () => {
 
     it("resolveExcludedTags avoids duplicate tag/ entries and skips tags already ending in /", () => {
         expect(resolveExcludedTags(["work", "work/"], ["work/"], true)).toEqual(["work/"]);
+    });
+
+    it("trims whitespace-only keywords regardless of exactMatch", () => {
+        expect(formatSearchKeyword("   ", false)).toBe("");
+        expect(formatSearchKeyword("  apple  ", false)).toBe("apple");
+    });
+
+    it("keeps tag filters when the prompt returns a tags array", () => {
+        const parsed = parseSearchInputs([
+            "",
+            "",
+            "",
+            "",
+            ["work", "q4"],
+            "temp, archive",
+            null,
+            null,
+            "",
+            "",
+            false,
+            false,
+            "open"
+        ]);
+        expect(parsed.tagsArrayIn).toEqual(["work", "q4"]);
+        expect(parsed.tagsArrayEx).toEqual(["temp", "archive"]);
+    });
+
+    it("flags unrecognized comma-separated group values without dropping them", () => {
+        const parsed = parseSearchInputs([
+            "archived",
+            "bogusGroup, taskLists",
+            "",
+            "",
+            "",
+            "",
+            null,
+            null,
+            "",
+            "",
+            false,
+            false,
+            ""
+        ]);
+        expect(parsed.groupArrayIn).toEqual(["archived", "bogusGroup", "taskLists"]);
+        expect(parsed.unknownGroups).toEqual(["bogusGroup"]);
     });
 
     it("parseSearchInputs supports legacy 9-element and 10-input tuples and partial note handles", () => {
