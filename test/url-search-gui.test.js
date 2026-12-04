@@ -264,3 +264,142 @@ describe("URL-Search GUI Entry — Error Handling", () => {
         );
     });
 });
+
+describe("URL-Search GUI — appOption, renderEmbed & onEmbedCall", () => {
+    it("exposes appOption Peek Viewer and Full Screen launchers", async () => {
+        expect(typeof plugin.appOption["Search GUI (Peek Viewer)"]).toBe("function");
+        expect(typeof plugin.appOption["Search GUI (Full Screen)"]).toBe("function");
+
+        const peekApp = createMockApp();
+        await plugin.appOption["Search GUI (Peek Viewer)"](peekApp);
+        expect(peekApp.openSidebarEmbed).toHaveBeenCalledWith(
+            { id: "url-search-gui", aspectRatio: 1 },
+            { view: "peek" }
+        );
+
+        const fullApp = createMockApp();
+        await plugin.appOption["Search GUI (Full Screen)"](fullApp);
+        expect(fullApp.openEmbed).toHaveBeenCalledWith({ view: "fullscreen" });
+        expect(fullApp.navigate).toHaveBeenCalledWith(
+            "https://www.amplenote.com/notes/plugins/plugin-uuid-123"
+        );
+    });
+
+    it("alerts if an appOption launcher fails", async () => {
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const app = createMockApp({ openEmbed: undefined });
+            await plugin.appOption["Search GUI (Full Screen)"](app);
+            expect(app.alert).toHaveBeenCalledWith(
+                expect.stringContaining("Failed to open full-screen viewer")
+            );
+        } finally {
+            errorSpy.mockRestore();
+        }
+    });
+
+    it("renderEmbed returns interactive HTML for Peek Viewer and Full Screen targets", async () => {
+        const peekApp = createMockApp({
+            context: { renderEmbedTarget: "peekViewer", replaceSelection: undefined }
+        });
+        const peekHtml = await plugin.renderEmbed(peekApp);
+        expect(peekApp.context.setEmbedHTML).toHaveBeenCalled();
+        expect(peekHtml).toContain('data-view="peek"');
+        expect(peekHtml).toContain('id="usg-expand-btn"');
+        expect(peekHtml).toContain("--color-accent: #2563eb;");
+
+        const fullApp = createMockApp({ context: { renderEmbedTarget: "section" } });
+        const fullHtml = await plugin.renderEmbed(fullApp);
+        expect(fullHtml).toContain('data-view="fullscreen"');
+        expect(fullHtml).not.toContain('id="usg-expand-btn"');
+    });
+
+    it("onEmbedCall handles preview, navigate, saveToNewNote, insertReport, openFullScreen, and invalid actions", async () => {
+        const app = createMockApp();
+
+        const preview = await plugin.onEmbedCall(app, "preview", {
+            taskOrnote: "",
+            groupIn: ["archived", "taskLists"],
+            tagIn: ["work"],
+            searchTxt: "budget",
+            exactMatch: true,
+            excludeSubtags: true
+        });
+        expect(preview).toEqual({
+            baseUrl:
+                "https://www.amplenote.com/notes?group=archived%2CtaskLists&tag=work%2C%5Ework%2F&query=%22budget%22",
+            baseSearch: 'group:archived,taskLists in:work,^work/ "budget"',
+            hasFilters: true,
+            hasModeMatch: true,
+            skippedFilters: [],
+            unknownGroups: []
+        });
+
+        await expect(
+            plugin.onEmbedCall(app, "navigate", { url: preview.baseUrl })
+        ).resolves.toEqual({ ok: true });
+        expect(app.navigate).toHaveBeenCalledWith(preview.baseUrl);
+
+        await expect(
+            plugin.onEmbedCall(app, "saveToNewNote", {
+                taskOrnote: "tasks",
+                tagIn: ["work"]
+            })
+        ).resolves.toEqual({ ok: true, message: "Saved to URL-Search Report." });
+        expect(app.insertNoteContent).toHaveBeenCalledWith(
+            { uuid: "report-uuid" },
+            expect.stringContaining("https://www.amplenote.com/notes/tasks?tag=work"),
+            { atEnd: true }
+        );
+
+        await expect(
+            plugin.onEmbedCall(app, "insertReport", {
+                taskOrnote: "",
+                groupIn: ["archived"]
+            })
+        ).resolves.toEqual({ ok: true, message: "Inserted report into note." });
+        expect(app.context.replaceSelection).toHaveBeenCalledWith(
+            expect.stringContaining("https://www.amplenote.com/notes?group=archived")
+        );
+
+        await expect(plugin.onEmbedCall(app, "openFullScreen", {})).resolves.toEqual({ ok: true });
+        expect(app.openEmbed).toHaveBeenCalledWith({ view: "fullscreen" });
+
+        await expect(plugin.onEmbedCall(app, "unknownAction", {})).rejects.toThrow(
+            "Unsupported embed action"
+        );
+    });
+
+    it("preserves embed state across note navigation re-renders without flashing loading HTML, and resets on resetState", async () => {
+        const app = createMockApp({ context: { renderEmbedTarget: "peekViewer" } });
+        await plugin.onEmbedCall(app, "resetState", {});
+
+        await plugin.onEmbedCall(app, "preview", {
+            taskOrnote: "tasks",
+            tagIn: ["sprint"],
+            searchTxt: "review",
+            collapsedSections: { "usg-groups-card": true, "usg-tags-card": false }
+        });
+
+        await plugin.onEmbedCall(app, "saveUiState", {
+            taskOrnote: "tasks",
+            tagIn: ["sprint"],
+            searchTxt: "review",
+            collapsedSections: {
+                "usg-groups-card": true,
+                "usg-tags-card": false,
+                "usg-notes-card": false
+            }
+        });
+
+        const reloadedHtml = await plugin.renderEmbed(app);
+        expect(app.context.setEmbedHTML).not.toHaveBeenCalled();
+        expect(reloadedHtml).toContain('"taskOrnote":"tasks"');
+        expect(reloadedHtml).toContain('"sprint"');
+        expect(reloadedHtml).toContain("https://www.amplenote.com/notes/tasks?tag=sprint&query=review");
+
+        await expect(plugin.onEmbedCall(app, "resetState", {})).resolves.toEqual({ ok: true });
+        const freshHtml = await plugin.renderEmbed(app);
+        expect(freshHtml).toContain('"initialState":null');
+    });
+});
