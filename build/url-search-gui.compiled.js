@@ -98,6 +98,34 @@ var MODE_LABELS = {
   tasks: "Tasks",
   calendar: "Calendar"
 };
+var MODE_CAPABILITIES = Object.fromEntries(
+  Object.keys(MODE_LABELS).map((mode) => {
+    const params = MODE_SUPPORTED_PARAMS[mode];
+    const name = MODE_LABELS[mode];
+    const parts = [];
+    if (params.has("group")) parts.push("Groups");
+    if (params.has("tag")) parts.push("Tags");
+    if (params.has("references")) parts.push("Note Ref");
+    if (params.has("query")) parts.push("Keyword");
+    const label = mode === "calendar" ? "Supports: Note Reference only" : `Supports: ${parts.join(", ")}`;
+    return [
+      mode,
+      {
+        name,
+        label,
+        groups: params.has("group"),
+        tags: params.has("tag"),
+        notes: params.has("references"),
+        keyword: params.has("query")
+      }
+    ];
+  })
+);
+var HISTORY_CONFIG = {
+  max: 20,
+  maxPinned: 3,
+  storageKey: "usg_embed_history"
+};
 var REPORT_NOTE_CONFIG = {
   title: "URL-Search Report",
   tags: ["-reports/-url-search-reports"]
@@ -109,7 +137,10 @@ var EMBED_CONFIG = {
   id: "url-search-gui",
   aspectRatio: 1,
   pluginUrlPrefix: "https://www.amplenote.com/notes/plugins/",
-  allowedUrlPrefix: "https://www.amplenote.com/notes"
+  allowedUrlPrefix: "https://www.amplenote.com/notes",
+  allowedUrlHost: "www.amplenote.com",
+  allowedUrlPathPrefix: "/notes",
+  confirmTimeoutMs: 4e3
 };
 var MESSAGES = {
   CANCELLED: "Search cancelled.",
@@ -221,9 +252,22 @@ async function fetchTagList(app) {
     return [];
   }
 }
+function isAllowedSearchUrl(url) {
+  if (typeof url !== "string" || !url) return false;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.host !== EMBED_CONFIG.allowedUrlHost) return false;
+  const path = parsed.pathname;
+  return path === EMBED_CONFIG.allowedUrlPathPrefix || path.startsWith(`${EMBED_CONFIG.allowedUrlPathPrefix}/`);
+}
 async function navigateToSearchUrl(app, url) {
   assertApp(app);
-  if (!url || typeof url !== "string" || !url.startsWith(EMBED_CONFIG.allowedUrlPrefix)) {
+  if (!isAllowedSearchUrl(url)) {
     throw new Error(`Refusing to navigate to unsupported URL: ${String(url ?? "")}`);
   }
   try {
@@ -244,11 +288,15 @@ async function openFullScreenViewer(app) {
     }
     await app.openEmbed({ view: "fullscreen" });
     if (app.context?.pluginUUID && typeof app.navigate === "function") {
-      const navigated = await app.navigate(
-        `${EMBED_CONFIG.pluginUrlPrefix}${app.context.pluginUUID}`
-      );
-      if (navigated === false) {
-        throw new Error("Navigation to full-screen plugin view was rejected.");
+      try {
+        const navigated = await app.navigate(
+          `${EMBED_CONFIG.pluginUrlPrefix}${app.context.pluginUUID}`
+        );
+        if (navigated === false) {
+          console.warn("[URL-Search GUI] Full-screen plugin note navigation was rejected.");
+        }
+      } catch (navigationError) {
+        console.warn("[URL-Search GUI] Full-screen plugin note navigation failed:", navigationError);
       }
     }
   } catch (error) {
@@ -299,7 +347,6 @@ async function getEmbedStyleProperties(app) {
 // anp-04-url-search-gui/lib/inputParser.js
 var BOOLEAN_OPERATOR_PATTERN = /\b(?:AND|OR|NOT)\b/;
 var CURRENT_INPUT_COUNT = 12;
-var LEGACY_NINE_INPUT_LENGTH = 9;
 function splitAndTrim(value) {
   if (typeof value !== "string") return [];
   return value.split(",").map((item) => item.trim()).filter(Boolean);
@@ -360,12 +407,24 @@ function collectUnknownGroups(...groupLists) {
   }
   return unknown;
 }
+function detectPromptShape(result) {
+  if (result.length >= CURRENT_INPUT_COUNT) {
+    return "current";
+  }
+  const second = result[1];
+  const looksLegacy = result.length >= 8 && (typeof result[0] === "string" || result[0] == null) && (typeof second === "string" || second == null) && (typeof result[2] === "string" || Array.isArray(result[2]) || result[2] == null);
+  if (looksLegacy) {
+    return "legacy";
+  }
+  throw new TypeError(
+    `Unrecognized prompt result shape (length ${result.length}); expected the 12-input prompt tuple.`
+  );
+}
 function parseSearchInputs(result) {
   if (!Array.isArray(result)) {
     throw new TypeError("Prompt result must be an array.");
   }
-  const isCurrentTuple = result.length >= CURRENT_INPUT_COUNT;
-  if (isCurrentTuple) {
+  if (detectPromptShape(result) === "current") {
     const [
       groupInSelect,
       groupInExtra,
@@ -412,11 +471,23 @@ function parseSearchInputs(result) {
       referenceNameEx: splitAndTrim(noteEx2?.name)
     };
   }
-  const isLegacyNineTuple = result.length === LEGACY_NINE_INPUT_LENGTH && typeof result[8] !== "boolean";
   const [groupIn, groupEx, tagIn, tagEx, noteIn, noteEx, searchTxt, taskOrnote] = result;
-  const exactMatch = isLegacyNineTuple ? false : Boolean(result[8]);
-  const excludeSubtags = isLegacyNineTuple ? false : Boolean(result[9]);
-  const actionResult = isLegacyNineTuple ? result[8] : result[10];
+  const tail = result.slice(8).filter((value) => value !== void 0 && value !== null);
+  let exactMatch = false;
+  let excludeSubtags = false;
+  let actionResult;
+  const boolTail = [];
+  for (const value of tail) {
+    if (typeof value === "boolean") boolTail.push(value);
+  }
+  if (boolTail.length > 0) {
+    exactMatch = Boolean(boolTail[0]);
+    excludeSubtags = boolTail.length > 1 ? Boolean(boolTail[1]) : false;
+  }
+  actionResult = tail.find((value) => typeof value === "string");
+  if (actionResult === void 0) {
+    actionResult = result[result.length - 1];
+  }
   const groupArrayIn = splitAndTrim(groupIn);
   const groupArrayEx = splitAndTrim(groupEx);
   return {
@@ -719,7 +790,7 @@ function toDisplayValue(value, fallback = "None") {
 function sanitizeInline(value, fallback = "None") {
   const display = toDisplayValue(value, "");
   if (!display) return fallback;
-  return display.replace(/[\r\n]+/g, " ").replace(/`/g, "'").replace(/\|/g, "\\|").trim() || fallback;
+  return display.replace(/[\r\n]+/g, " ").replace(/`/g, "'").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\|/g, "\\|").trim() || fallback;
 }
 function formatDateTime(now = /* @__PURE__ */ new Date()) {
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
@@ -1160,7 +1231,9 @@ body {
     gap: 7px;
 }
 
-/* Adaptive Responsive Grid */
+/* Adaptive Responsive Grid \u2014 one column by default, two when the embed itself is wide.
+   Container queries key off the embed's own width (not the host viewport), so a
+   narrow Peek sidebar stays single-column even on a wide monitor. */
 .usg-layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -1176,9 +1249,10 @@ body {
     min-width: 0;
 }
 
-@media (min-width: 900px) {
+@container (min-width: 720px) {
     .usg-layout {
-        grid-template-columns: minmax(0, 1.45fr) minmax(330px, 0.95fr);
+        grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.95fr);
+        align-items: start;
     }
 
     .usg-preview-col {
@@ -1187,18 +1261,34 @@ body {
     }
 }
 
-body[data-view="peek"] .usg-layout {
-    grid-template-columns: minmax(0, 1fr);
-}
-
-@media (min-width: 980px) {
-    body[data-view="peek"] .usg-layout {
-        grid-template-columns: minmax(0, 1.35fr) minmax(310px, 0.95fr);
+@container (max-width: 719px) {
+    .usg-layout {
+        grid-template-columns: minmax(0, 1fr);
     }
 
-    body[data-view="peek"] .usg-preview-col {
-        position: sticky;
-        top: 12px;
+    .usg-preview-col {
+        position: static;
+    }
+}
+
+/* Fallback for hosts without container query support: drive the grid from the
+   viewport but keep the Peek sidebar conservative (single column under 1100px). */
+@supports not (container-type: inline-size) {
+    @media (min-width: 900px) {
+        .usg-layout {
+            grid-template-columns: minmax(0, 1.45fr) minmax(330px, 0.95fr);
+        }
+
+        .usg-preview-col {
+            position: sticky;
+            top: 14px;
+        }
+    }
+
+    @media (min-width: 1100px) {
+        body[data-view="peek"] .usg-layout {
+            grid-template-columns: minmax(0, 1.35fr) minmax(310px, 0.95fr);
+        }
     }
 }
 
@@ -1970,6 +2060,199 @@ input[type="checkbox"]:focus-visible {
     display: none !important;
 }
 
+/* History button count pill */
+.usg-count-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--usg-primary-soft);
+    color: var(--usg-inc-fg);
+    font-size: 10px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+/* History modal (both Peek and Full Screen) */
+.usg-history-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 28px 16px;
+    overflow-y: auto;
+    background: rgba(15, 41, 46, 0.42);
+    backdrop-filter: blur(2px);
+}
+
+.usg-history-modal.usg-hidden {
+    display: none !important;
+}
+
+.usg-history-panel {
+    width: 100%;
+    max-width: 640px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px;
+    border-radius: var(--usg-radius);
+    border: 1px solid var(--usg-primary-border);
+    background: var(--usg-surface-elevated);
+    box-shadow: var(--usg-shadow-md);
+}
+
+.usg-history-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.usg-history-hint {
+    margin: 0;
+    font-size: 11px;
+    color: var(--usg-muted);
+}
+
+.usg-history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 60vh;
+    overflow-y: auto;
+}
+
+.usg-history-empty {
+    padding: 14px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--usg-muted);
+    border: 1px dashed var(--usg-border);
+    border-radius: var(--usg-radius-sm);
+}
+
+.usg-history-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 9px 10px;
+    border: 1px solid var(--usg-border);
+    border-radius: var(--usg-radius-sm);
+    background: var(--usg-surface);
+}
+
+.usg-history-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--usg-muted);
+}
+
+.usg-history-mode {
+    color: var(--usg-primary);
+}
+
+.usg-history-when {
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.usg-history-url {
+    font-family: var(--usg-font-mono);
+    font-size: 11px;
+    color: var(--usg-inc-fg);
+    text-decoration: underline;
+    word-break: break-all;
+}
+
+.usg-history-query {
+    font-family: var(--usg-font-mono);
+    font-size: 11px;
+    color: var(--usg-text);
+    word-break: break-word;
+}
+
+.usg-history-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-end;
+}
+
+.usg-history-delete-btn:hover {
+    color: var(--usg-exc-fg);
+    border-color: var(--usg-exc-border);
+    background: var(--usg-exc-bg);
+}
+
+/* Two-step destructive guard: armed state asks for a second click to confirm. */
+.usg-btn.is-armed,
+.usg-history-delete-btn.is-armed {
+    color: var(--usg-exc-fg);
+    border-color: var(--usg-exc-border);
+    background: var(--usg-exc-bg);
+    font-weight: 600;
+    animation: usg-confirm-pulse 1s ease-in-out infinite;
+}
+
+.usg-btn.is-armed:hover,
+.usg-history-delete-btn.is-armed:hover {
+    color: var(--usg-exc-fg);
+    border-color: var(--usg-exc-fg);
+    background: var(--usg-exc-bg);
+}
+
+@keyframes usg-confirm-pulse {
+    0%,
+    100% {
+        box-shadow: 0 0 0 0 var(--usg-exc-border);
+    }
+    50% {
+        box-shadow: 0 0 0 3px var(--usg-exc-border);
+    }
+}
+
+.usg-history-row.is-pinned {
+    border-color: var(--usg-primary-border);
+    background: var(--usg-primary-soft);
+}
+
+.usg-history-row.is-pinned .usg-history-mode::before {
+    content: "\u{1F4CC} ";
+}
+
+.usg-btn.is-pinned {
+    background: var(--usg-primary-soft);
+    color: var(--usg-inc-fg);
+    border-color: var(--usg-primary-border);
+}
+
+@media (max-width: 640px) {
+    .usg-history-modal {
+        padding: 0;
+    }
+
+    .usg-history-panel {
+        max-width: 100%;
+        min-height: 100%;
+        border-radius: 0;
+        padding: 14px 12px 22px;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -1981,7 +2264,1625 @@ input[type="checkbox"]:focus-visible {
 `;
 }
 
+// anp-04-url-search-gui/lib/ui/embedScriptFactory.js
+function createEmbedController(deps) {
+  var win = deps.win;
+  var doc = deps.doc;
+  var boot = deps.boot;
+  var H = deps.helpers;
+  var config = deps.config;
+  var THEME_STORAGE_KEY = "usg_embed_theme";
+  var STATE_STORAGE_KEY = "usg_embed_state";
+  var HISTORY_STORAGE_KEY = "usg_embed_history";
+  var HISTORY_MAX = config.historyMax;
+  var HISTORY_MAX_PINNED = config.historyMaxPinned;
+  var CONFIRM_TIMEOUT_MS = config.confirmTimeoutMs || 4e3;
+  var state = H.createEmptyState();
+  var collapsedSections = null;
+  var history = [];
+  var preview = boot.initialPreview || {
+    baseUrl: "",
+    baseSearch: "",
+    hasFilters: false,
+    hasModeMatch: false,
+    skippedFilters: [],
+    unknownGroups: []
+  };
+  var themeIndex = 0;
+  var previewSeq = 0;
+  var previewTimer = null;
+  function byId(id) {
+    return doc.getElementById(id);
+  }
+  var el = {
+    modeTabs: byId("usg-mode-tabs"),
+    modeBadge: byId("usg-mode-badge"),
+    activeCount: byId("usg-active-count"),
+    activeSummary: byId("usg-active-summary"),
+    activeChips: byId("usg-active-chips"),
+    groupsCard: byId("usg-groups-card"),
+    groupsBadge: byId("usg-groups-badge"),
+    groupCats: byId("usg-group-cats"),
+    groupExtraIn: byId("usg-group-extra-in"),
+    groupExtraExc: byId("usg-group-extra-exc"),
+    unknownGroupsWarn: byId("usg-unknown-groups-warn"),
+    tagsCard: byId("usg-tags-card"),
+    tagsBadge: byId("usg-tags-badge"),
+    excludeSubtags: byId("usg-exclude-subtags"),
+    tagSearch: byId("usg-tag-search"),
+    tagPicker: byId("usg-tag-picker"),
+    tagInChips: byId("usg-tag-in-chips"),
+    tagExcChips: byId("usg-tag-exc-chips"),
+    notesCard: byId("usg-notes-card"),
+    notesBadge: byId("usg-notes-badge"),
+    noteSearch: byId("usg-note-search"),
+    notePicker: byId("usg-note-picker"),
+    noteInChips: byId("usg-note-in-chips"),
+    noteExcChips: byId("usg-note-exc-chips"),
+    keywordCard: byId("usg-keyword-card"),
+    keywordBadge: byId("usg-keyword-badge"),
+    keyword: byId("usg-keyword"),
+    exactMatch: byId("usg-exact-match"),
+    urlBox: byId("usg-url-box"),
+    queryBox: byId("usg-query-box"),
+    previewState: byId("usg-preview-state"),
+    previewStateText: byId("usg-preview-state-text"),
+    warningBox: byId("usg-warning-box"),
+    statusBox: byId("usg-status-box"),
+    openBtn: byId("usg-open-btn"),
+    copyUrlBtn: byId("usg-copy-url-btn"),
+    copyQueryBtn: byId("usg-copy-query-btn"),
+    saveNoteBtn: byId("usg-save-note-btn"),
+    saveHistoryBtn: byId("usg-save-history-btn"),
+    resetBtn: byId("usg-reset-btn"),
+    expandBtn: byId("usg-expand-btn"),
+    themeBtn: byId("usg-theme-btn"),
+    themeLabel: byId("usg-theme-label"),
+    collapseAllBtn: byId("usg-collapse-all-btn"),
+    expandAllBtn: byId("usg-expand-all-btn"),
+    stickyMeta: byId("usg-sticky-meta"),
+    stickyCopyBtn: byId("usg-sticky-copy-btn"),
+    stickyOpenBtn: byId("usg-sticky-open-btn"),
+    historyBtn: byId("usg-history-btn"),
+    historyModal: byId("usg-history-modal"),
+    historyList: byId("usg-history-list"),
+    historyCloseBtn: byId("usg-history-close-btn"),
+    historyClearBtn: byId("usg-history-clear-btn"),
+    historyCount: byId("usg-history-count"),
+    historyCountBadge: byId("usg-history-count-badge")
+  };
+  function updateHeight() {
+    if (typeof win.setAmplenoteEmbedHeight === "function") {
+      win.setAmplenoteEmbedHeight(doc.documentElement.scrollHeight);
+    }
+  }
+  function callPlugin(action, payload) {
+    if (typeof win.callAmplenotePlugin !== "function") {
+      return Promise.reject(new Error("Host plugin bridge unavailable."));
+    }
+    return win.callAmplenotePlugin(action, payload);
+  }
+  function getStorage() {
+    try {
+      return win.localStorage || null;
+    } catch {
+      return null;
+    }
+  }
+  function applyThemeByIndex(index, persist) {
+    var themes = boot.themes || [];
+    if (themes.length === 0) return;
+    themeIndex = (index % themes.length + themes.length) % themes.length;
+    var theme = themes[themeIndex];
+    doc.documentElement.setAttribute("data-theme", theme.id);
+    if (el.themeLabel) el.themeLabel.textContent = theme.label;
+    if (el.themeBtn) el.themeBtn.setAttribute("aria-label", "Theme: " + theme.label + ". Click to cycle.");
+    if (persist) {
+      var storage = getStorage();
+      if (storage) {
+        try {
+          storage.setItem(THEME_STORAGE_KEY, theme.id);
+        } catch {
+        }
+      }
+    }
+  }
+  function initTheme() {
+    var themes = boot.themes || [];
+    var savedId = "";
+    var storage = getStorage();
+    if (storage) {
+      try {
+        savedId = storage.getItem(THEME_STORAGE_KEY) || "";
+      } catch {
+        savedId = "";
+      }
+    }
+    var foundIdx = themes.findIndex(function(t) {
+      return t.id === savedId;
+    });
+    if (foundIdx >= 0) {
+      applyThemeByIndex(foundIdx, false);
+      return;
+    }
+    var prefersDark = typeof win.matchMedia === "function" && win.matchMedia("(prefers-color-scheme: dark)").matches;
+    var defaultIdx = themes.findIndex(function(t) {
+      return t.id === (prefersDark ? "dark-midnight" : "light-teal");
+    });
+    applyThemeByIndex(defaultIdx >= 0 ? defaultIdx : 0, false);
+  }
+  function buildStateSnapshot() {
+    var snapshot = H.cloneState(state);
+    snapshot.collapsedSections = collapsedSections ? Object.assign({}, collapsedSections) : null;
+    return snapshot;
+  }
+  function persistStateLocally() {
+    var storage = getStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(STATE_STORAGE_KEY, JSON.stringify(buildStateSnapshot()));
+    } catch {
+    }
+  }
+  function persistHistoryLocally() {
+    var storage = getStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
+    } catch {
+    }
+  }
+  function applySavedSnapshot(snap) {
+    if (!snap || typeof snap !== "object") return false;
+    var normalized = H.normalizeSnapshot(snap);
+    state = normalized.state;
+    if (normalized.collapsedSections) collapsedSections = normalized.collapsedSections;
+    if (el.groupExtraIn) el.groupExtraIn.value = state.groupExtraIn;
+    if (el.groupExtraExc) el.groupExtraExc.value = state.groupExtraEx;
+    if (el.keyword) el.keyword.value = state.searchTxt;
+    if (el.exactMatch) el.exactMatch.checked = state.exactMatch;
+    if (el.excludeSubtags) el.excludeSubtags.checked = state.excludeSubtags;
+    return true;
+  }
+  function initSavedState() {
+    if (applySavedSnapshot(boot.initialState)) return;
+    var storage = getStorage();
+    if (!storage) return;
+    try {
+      var raw = storage.getItem(STATE_STORAGE_KEY);
+      if (raw) applySavedSnapshot(JSON.parse(raw));
+    } catch {
+    }
+  }
+  function initHistory() {
+    history = H.normalizeHistory(
+      Array.isArray(boot.initialHistory) ? boot.initialHistory : [],
+      HISTORY_MAX,
+      HISTORY_MAX_PINNED
+    );
+    if (history.length > 0) return;
+    var storage = getStorage();
+    if (!storage) return;
+    try {
+      var raw = storage.getItem(HISTORY_STORAGE_KEY);
+      if (raw) history = H.normalizeHistory(JSON.parse(raw), HISTORY_MAX, HISTORY_MAX_PINNED);
+    } catch {
+    }
+  }
+  function recordHistory2() {
+    if (!preview || !preview.baseUrl || !preview.hasModeMatch) return;
+    history = H.addHistoryEntry(
+      history,
+      { url: preview.baseUrl, baseSearch: preview.baseSearch, taskOrnote: state.taskOrnote },
+      HISTORY_MAX
+    );
+    persistHistoryLocally();
+    syncHistoryToHost();
+    renderHistoryBadge();
+  }
+  function syncHistoryToHost() {
+    callPlugin("saveHistory", history).catch(function() {
+    });
+  }
+  function renderHistoryBadge() {
+    var count = history.length || 0;
+    var pinned = history.filter(function(item) {
+      return item && item.pinned;
+    }).length;
+    if (el.historyCount) el.historyCount.textContent = String(count);
+    if (el.historyCountBadge) {
+      el.historyCountBadge.textContent = count + " saved" + (pinned > 0 ? " \xB7 " + pinned + " pinned" : "");
+    }
+  }
+  function renderHistoryModal() {
+    if (!el.historyList) return;
+    el.historyList.textContent = "";
+    renderHistoryBadge();
+    if (history.length === 0) {
+      var empty = doc.createElement("div");
+      empty.className = "usg-history-empty";
+      empty.textContent = "No links generated yet. Build a search to populate your history.";
+      el.historyList.appendChild(empty);
+      return;
+    }
+    history.forEach(function(entry, index) {
+      var row = doc.createElement("div");
+      row.className = "usg-history-row";
+      var meta = doc.createElement("div");
+      meta.className = "usg-history-meta";
+      var modeLabel = doc.createElement("span");
+      modeLabel.className = "usg-history-mode";
+      var caps = H.getModeCapabilities(entry.taskOrnote, config.modeCapabilities);
+      modeLabel.textContent = caps.name || "Notes";
+      meta.appendChild(modeLabel);
+      if (entry.at) {
+        var when = doc.createElement("span");
+        when.className = "usg-history-when";
+        when.textContent = formatHistoryTime(entry.at);
+        meta.appendChild(when);
+      }
+      var link = doc.createElement("a");
+      link.className = "usg-history-url";
+      link.href = entry.url;
+      link.textContent = entry.url;
+      link.addEventListener("click", function(event) {
+        event.preventDefault();
+        openHistoryEntry(entry, index);
+      });
+      var query = doc.createElement("div");
+      query.className = "usg-history-query";
+      query.textContent = entry.baseSearch || "(no query terms)";
+      var actions = doc.createElement("div");
+      actions.className = "usg-history-actions";
+      var pinBtn = doc.createElement("button");
+      pinBtn.type = "button";
+      pinBtn.className = "usg-btn usg-btn-sm" + (entry.pinned ? " is-pinned" : "");
+      pinBtn.textContent = entry.pinned ? "Unpin" : "Pin";
+      pinBtn.title = entry.pinned ? "Unpin this link (pinned links are kept and never evicted)" : "Pin this link so it is never evicted (up to " + HISTORY_MAX_PINNED + ")";
+      pinBtn.setAttribute("aria-pressed", entry.pinned ? "true" : "false");
+      pinBtn.addEventListener("click", function() {
+        togglePin(entry);
+      });
+      var restoreBtn = doc.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "usg-btn usg-btn-sm";
+      restoreBtn.textContent = "Open";
+      restoreBtn.addEventListener("click", function() {
+        openHistoryEntry(entry, index);
+      });
+      var copyBtn = doc.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "usg-btn usg-btn-sm";
+      copyBtn.textContent = "Copy";
+      copyBtn.addEventListener("click", function() {
+        copyText(entry.url, "History URL", copyBtn);
+      });
+      var deleteBtn = doc.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = "usg-btn usg-btn-sm usg-history-delete-btn";
+      deleteBtn.textContent = "Delete";
+      deleteBtn.title = "Remove this link from history";
+      deleteBtn.setAttribute("aria-label", "Delete history entry");
+      deleteBtn.addEventListener(
+        "click",
+        guardDestructiveButton({
+          getNode: function() {
+            return deleteBtn;
+          },
+          originalText: "Delete",
+          confirmText: "Confirm delete?",
+          onConfirm: function() {
+            deleteHistoryItem(entry);
+          }
+        })
+      );
+      actions.appendChild(pinBtn);
+      actions.appendChild(restoreBtn);
+      actions.appendChild(copyBtn);
+      actions.appendChild(deleteBtn);
+      if (entry.pinned) row.classList.add("is-pinned");
+      row.appendChild(meta);
+      row.appendChild(link);
+      row.appendChild(query);
+      row.appendChild(actions);
+      el.historyList.appendChild(row);
+      void caps;
+    });
+  }
+  function togglePin(entry) {
+    if (!entry) return;
+    history = H.togglePinHistoryEntry(
+      history,
+      entry.url,
+      entry.baseSearch,
+      HISTORY_MAX_PINNED
+    );
+    persistHistoryLocally();
+    syncHistoryToHost();
+    renderHistoryModal();
+    updateHeight();
+  }
+  function deleteHistoryItem(entry) {
+    if (!entry) return;
+    history = H.removeHistoryEntry(history, entry.url, entry.baseSearch);
+    persistHistoryLocally();
+    syncHistoryToHost();
+    renderHistoryModal();
+    updateHeight();
+    showStatus("History entry deleted.", "");
+  }
+  function formatHistoryTime(iso) {
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return "";
+    return date.toLocaleString();
+  }
+  function openHistoryEntry(entry) {
+    if (!entry || !entry.url) return;
+    showStatus("Opening link from history...", "");
+    callPlugin("navigate", { url: entry.url }).then(function() {
+      showStatus("Navigated to search view.", "success");
+      closeHistoryModal();
+    }).catch(function(err) {
+      showStatus(err && err.message ? err.message : String(err), "error");
+    });
+  }
+  function openHistoryModal() {
+    if (!el.historyModal) return;
+    renderHistoryModal();
+    el.historyModal.classList.remove("usg-hidden");
+    el.historyModal.setAttribute("aria-hidden", "false");
+    updateHeight();
+  }
+  function closeHistoryModal() {
+    if (!el.historyModal) return;
+    el.historyModal.classList.add("usg-hidden");
+    el.historyModal.setAttribute("aria-hidden", "true");
+  }
+  var activeConfirmRevert = null;
+  function guardDestructiveButton(spec) {
+    var armed = false;
+    var timer = null;
+    function resolveParts() {
+      var node = typeof spec.getNode === "function" ? spec.getNode() : spec.getNode;
+      if (!node) return null;
+      return { node, label: node.querySelector("span") || node };
+    }
+    function revert() {
+      if (timer) {
+        win.clearTimeout(timer);
+        timer = null;
+      }
+      armed = false;
+      if (activeConfirmRevert === revert) activeConfirmRevert = null;
+      var parts = resolveParts();
+      if (!parts) return;
+      parts.label.textContent = spec.originalText;
+      parts.node.classList.remove("is-armed");
+      parts.node.removeAttribute("data-confirm");
+    }
+    return function handleClick(event) {
+      var parts = resolveParts();
+      if (!parts) return null;
+      if (!armed) {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        if (activeConfirmRevert && activeConfirmRevert !== revert) activeConfirmRevert();
+        activeConfirmRevert = revert;
+        armed = true;
+        parts.label.textContent = spec.confirmText || "Confirm?";
+        parts.node.classList.add("is-armed");
+        parts.node.setAttribute("data-confirm", spec.confirmText || "Confirm?");
+        timer = win.setTimeout(revert, CONFIRM_TIMEOUT_MS);
+        return null;
+      }
+      revert();
+      return spec.onConfirm();
+    };
+  }
+  function clearHistory() {
+    history = H.clearUnpinnedHistory(history);
+    persistHistoryLocally();
+    syncHistoryToHost();
+    renderHistoryModal();
+    updateHeight();
+    showStatus(
+      history.length > 0 ? "Unpinned history cleared (pinned entries kept)." : "History cleared.",
+      ""
+    );
+  }
+  function setCardCollapsed(cardEl, collapsed) {
+    if (!cardEl) return;
+    cardEl.classList.toggle("is-collapsed", collapsed);
+    var btn = cardEl.querySelector(".usg-collapse-btn");
+    if (btn) btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
+  function setCardControlsDisabled(cardEl, disabled) {
+    if (!cardEl) return;
+    cardEl.classList.toggle("is-disabled", disabled);
+    cardEl.setAttribute("aria-disabled", disabled ? "true" : "false");
+    Array.prototype.forEach.call(
+      cardEl.querySelectorAll(".usg-card-body input, .usg-card-body button"),
+      function(node) {
+        node.disabled = disabled;
+      }
+    );
+  }
+  function syncDisabledControls() {
+    var meta = H.getModeCapabilities(state.taskOrnote, config.modeCapabilities);
+    setCardControlsDisabled(el.groupsCard, !meta.groups);
+    setCardControlsDisabled(el.tagsCard, !meta.tags);
+    setCardControlsDisabled(el.notesCard, !meta.notes);
+    setCardControlsDisabled(el.keywordCard, !meta.keyword);
+    if (el.exactMatch) el.exactMatch.disabled = !meta.keyword;
+  }
+  function setAllSectionsCollapsed(collapsed) {
+    if (!collapsedSections) collapsedSections = {};
+    Array.prototype.forEach.call(doc.querySelectorAll(".usg-collapsible"), function(card) {
+      setCardCollapsed(card, collapsed);
+      if (card.id) collapsedSections[card.id] = collapsed;
+    });
+    persistStateLocally();
+    callPlugin("saveUiState", buildStateSnapshot()).catch(function() {
+    });
+    updateHeight();
+  }
+  function showStatus(message, tone) {
+    if (!el.statusBox) return;
+    if (!message) {
+      el.statusBox.className = "usg-status usg-hidden";
+      el.statusBox.textContent = "";
+      updateHeight();
+      return;
+    }
+    el.statusBox.className = "usg-status" + (tone ? " is-" + tone : "");
+    el.statusBox.textContent = message;
+    updateHeight();
+  }
+  function renderActiveSummary() {
+    var payload = H.buildCriteriaPayload(state);
+    var entries = [];
+    payload.groupIn.forEach(function(val) {
+      entries.push({
+        label: "group: " + val,
+        isExclude: false,
+        remove: function() {
+          state = H.toggleGroupInclude(state, val);
+          if (el.groupExtraIn) el.groupExtraIn.value = state.groupExtraIn;
+          renderGroups();
+          schedulePreview();
+        }
+      });
+    });
+    payload.groupEx.forEach(function(val) {
+      entries.push({
+        label: "^group: " + val,
+        isExclude: true,
+        remove: function() {
+          state = H.toggleGroupExclude(state, val);
+          if (el.groupExtraExc) el.groupExtraExc.value = state.groupExtraEx;
+          renderGroups();
+          schedulePreview();
+        }
+      });
+    });
+    payload.tagIn.forEach(function(val) {
+      entries.push({
+        label: "#" + val,
+        isExclude: false,
+        remove: function() {
+          state = H.toggleTagInclude(state, val);
+          renderTagSection();
+          schedulePreview();
+        }
+      });
+    });
+    payload.tagEx.forEach(function(val) {
+      entries.push({
+        label: "^#" + val,
+        isExclude: true,
+        remove: function() {
+          state = H.toggleTagExclude(state, val);
+          renderTagSection();
+          schedulePreview();
+        }
+      });
+    });
+    payload.noteIn.forEach(function(note) {
+      entries.push({
+        label: "@" + note.name,
+        isExclude: false,
+        remove: function() {
+          state = H.toggleNote(state, note, "in");
+          renderNoteSection();
+          schedulePreview();
+        }
+      });
+    });
+    payload.noteEx.forEach(function(note) {
+      entries.push({
+        label: "^@" + note.name,
+        isExclude: true,
+        remove: function() {
+          state = H.toggleNote(state, note, "ex");
+          renderNoteSection();
+          schedulePreview();
+        }
+      });
+    });
+    if (state.searchTxt && state.searchTxt.trim()) {
+      entries.push({
+        label: "text: " + state.searchTxt.trim(),
+        isExclude: false,
+        remove: function() {
+          state.searchTxt = "";
+          if (el.keyword) el.keyword.value = "";
+          schedulePreview();
+        }
+      });
+    }
+    var count = entries.length;
+    if (el.activeCount) {
+      el.activeCount.textContent = count + (count === 1 ? " filter" : " filters");
+      el.activeCount.className = "usg-badge" + (count > 0 ? " is-primary" : "");
+    }
+    if (el.stickyMeta) {
+      el.stickyMeta.textContent = count === 0 ? "0 active filters" : count + (count === 1 ? " active filter" : " active filters");
+    }
+    var meta = H.getModeCapabilities(state.taskOrnote, config.modeCapabilities);
+    var groupCount = payload.groupIn.length + payload.groupEx.length;
+    var tagCount = payload.tagIn.length + payload.tagEx.length;
+    if (el.groupsBadge) {
+      el.groupsBadge.textContent = meta.groups ? groupCount + " selected" : "Disabled in " + meta.name;
+    }
+    if (el.tagsBadge) {
+      el.tagsBadge.textContent = meta.tags ? tagCount + " selected" : "Disabled in " + meta.name;
+    }
+    if (el.notesBadge) {
+      el.notesBadge.textContent = meta.notes ? "1st included note used in URL" : "Disabled in " + meta.name + " URL";
+    }
+    if (el.keywordBadge) {
+      if (meta.keyword) {
+        el.keywordBadge.classList.add("usg-hidden");
+        el.keywordBadge.textContent = "";
+      } else {
+        el.keywordBadge.classList.remove("usg-hidden");
+        el.keywordBadge.textContent = "Disabled in " + meta.name;
+      }
+    }
+    if (!el.activeChips || !el.activeSummary) return;
+    el.activeChips.textContent = "";
+    if (count === 0) {
+      el.activeSummary.classList.add("usg-hidden");
+      return;
+    }
+    el.activeSummary.classList.remove("usg-hidden");
+    entries.forEach(function(entry) {
+      var chip = doc.createElement("span");
+      chip.className = "usg-chip " + (entry.isExclude ? "is-exc" : "is-inc");
+      var label = doc.createElement("span");
+      label.textContent = entry.label;
+      var btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "usg-chip-remove";
+      btn.textContent = "x";
+      btn.setAttribute("aria-label", "Remove " + entry.label);
+      btn.addEventListener("click", entry.remove);
+      chip.appendChild(label);
+      chip.appendChild(btn);
+      el.activeChips.appendChild(chip);
+    });
+  }
+  function renderModeState(autoCollapse) {
+    var meta = H.getModeCapabilities(state.taskOrnote, config.modeCapabilities);
+    if (el.modeBadge) el.modeBadge.textContent = meta.label;
+    if (el.modeTabs) {
+      Array.prototype.forEach.call(el.modeTabs.querySelectorAll(".usg-mode-btn"), function(btn) {
+        var active = btn.getAttribute("data-mode") === state.taskOrnote;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    }
+    var sectionConfigs = [
+      { card: el.groupsCard, supported: meta.groups },
+      { card: el.tagsCard, supported: meta.tags },
+      { card: el.notesCard, supported: meta.notes },
+      { card: el.keywordCard, supported: meta.keyword }
+    ];
+    if (autoCollapse || !collapsedSections) {
+      collapsedSections = collapsedSections || {};
+      sectionConfigs.forEach(function(item) {
+        if (item.card && item.card.id) collapsedSections[item.card.id] = !item.supported;
+      });
+    }
+    sectionConfigs.forEach(function(item) {
+      var isCollapsed = Boolean(collapsedSections && collapsedSections[item.card && item.card.id]);
+      setCardCollapsed(item.card, isCollapsed);
+    });
+    syncDisabledControls();
+    renderActiveSummary();
+  }
+  function renderGroups() {
+    if (!el.groupCats) return;
+    el.groupCats.textContent = "";
+    var categories = [];
+    var byCat = {};
+    (boot.groupOptions || []).forEach(function(opt) {
+      var cat = opt.category || "Other";
+      if (!byCat[cat]) {
+        byCat[cat] = [];
+        categories.push(cat);
+      }
+      byCat[cat].push(opt);
+    });
+    var merged = H.getMergedGroups(state);
+    categories.forEach(function(cat) {
+      var wrap = doc.createElement("div");
+      wrap.className = "usg-group-cat";
+      var heading = doc.createElement("div");
+      heading.className = "usg-group-cat-title";
+      heading.textContent = cat;
+      wrap.appendChild(heading);
+      var grid = doc.createElement("div");
+      grid.className = "usg-group-grid";
+      byCat[cat].forEach(function(opt) {
+        var isInc = merged.groupIn.indexOf(opt.value) >= 0;
+        var isExc = merged.groupEx.indexOf(opt.value) >= 0;
+        var pill = doc.createElement("div");
+        pill.className = "usg-group-pill" + (isInc ? " is-inc" : isExc ? " is-exc" : "");
+        var nameEl = doc.createElement("span");
+        nameEl.className = "usg-group-name";
+        var colonIdx = opt.label.indexOf(": ");
+        nameEl.textContent = colonIdx >= 0 ? opt.label.slice(colonIdx + 2) : opt.label;
+        pill.appendChild(nameEl);
+        var incBtn = doc.createElement("button");
+        incBtn.type = "button";
+        incBtn.className = "usg-mini-toggle" + (isInc ? " is-inc-active" : "");
+        incBtn.textContent = "+";
+        incBtn.title = "Include " + opt.value;
+        incBtn.setAttribute("aria-pressed", isInc ? "true" : "false");
+        incBtn.addEventListener("click", function() {
+          state = H.toggleGroupInclude(state, opt.value);
+          if (el.groupExtraIn) el.groupExtraIn.value = state.groupExtraIn;
+          if (el.groupExtraExc) el.groupExtraExc.value = state.groupExtraEx;
+          renderGroups();
+          schedulePreview();
+        });
+        var excBtn = doc.createElement("button");
+        excBtn.type = "button";
+        excBtn.className = "usg-mini-toggle" + (isExc ? " is-exc-active" : "");
+        excBtn.textContent = "-";
+        excBtn.title = "Exclude " + opt.value;
+        excBtn.setAttribute("aria-pressed", isExc ? "true" : "false");
+        excBtn.addEventListener("click", function() {
+          state = H.toggleGroupExclude(state, opt.value);
+          if (el.groupExtraIn) el.groupExtraIn.value = state.groupExtraIn;
+          if (el.groupExtraExc) el.groupExtraExc.value = state.groupExtraEx;
+          renderGroups();
+          schedulePreview();
+        });
+        pill.appendChild(incBtn);
+        pill.appendChild(excBtn);
+        grid.appendChild(pill);
+      });
+      wrap.appendChild(grid);
+      el.groupCats.appendChild(wrap);
+    });
+    syncDisabledControls();
+    renderActiveSummary();
+  }
+  function renderChips(container, items, isExclude, getLabel, onRemove) {
+    if (!container) return;
+    container.textContent = "";
+    if (items.length === 0) {
+      var empty = doc.createElement("span");
+      empty.className = "usg-url-placeholder";
+      empty.textContent = "None";
+      container.appendChild(empty);
+      return;
+    }
+    items.forEach(function(item) {
+      var chip = doc.createElement("span");
+      chip.className = "usg-chip " + (isExclude ? "is-exc" : "is-inc");
+      var label = doc.createElement("span");
+      label.textContent = getLabel(item);
+      var btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "usg-chip-remove";
+      btn.textContent = "x";
+      btn.setAttribute("aria-label", "Remove " + getLabel(item));
+      btn.addEventListener("click", function() {
+        onRemove(item);
+      });
+      chip.appendChild(label);
+      chip.appendChild(btn);
+      container.appendChild(chip);
+    });
+  }
+  function renderTagSection() {
+    if (!el.tagPicker) return;
+    var filterText = el.tagSearch ? el.tagSearch.value.trim().toLowerCase() : "";
+    el.tagPicker.textContent = "";
+    var matches = (boot.tags || []).filter(function(tag) {
+      return !filterText || tag.text.toLowerCase().indexOf(filterText) >= 0;
+    }).slice(0, 40);
+    if (matches.length === 0) {
+      var emptyRow = doc.createElement("div");
+      emptyRow.className = "usg-picker-row";
+      emptyRow.textContent = (boot.tags || []).length === 0 ? "Type a tag above and press Enter (or + Inc / - Exc)." : "No matching tags. Press Enter or click + Inc / - Exc to add custom/nested tag.";
+      el.tagPicker.appendChild(emptyRow);
+    } else {
+      matches.forEach(function(tag) {
+        var row = doc.createElement("div");
+        row.className = "usg-picker-row";
+        var label = doc.createElement("span");
+        label.className = "usg-picker-label";
+        var safeColor = H.sanitizeHexColor(tag.color);
+        if (safeColor) {
+          var dot = doc.createElement("span");
+          dot.className = "usg-color-dot";
+          dot.style.backgroundColor = safeColor;
+          label.appendChild(dot);
+        }
+        var textSpan = doc.createElement("span");
+        textSpan.textContent = tag.text + (tag.noteCount ? " (" + tag.noteCount + ")" : "");
+        label.appendChild(textSpan);
+        var acts = doc.createElement("span");
+        acts.className = "usg-picker-actions";
+        var incBtn = doc.createElement("button");
+        incBtn.type = "button";
+        incBtn.className = "usg-btn usg-btn-sm";
+        incBtn.textContent = state.tagIn.indexOf(tag.text) >= 0 ? "Included" : "+ Inc";
+        incBtn.addEventListener("click", function() {
+          state = H.toggleTagInclude(state, tag.text);
+          renderTagSection();
+          schedulePreview();
+        });
+        var excBtn = doc.createElement("button");
+        excBtn.type = "button";
+        excBtn.className = "usg-btn usg-btn-sm";
+        excBtn.textContent = state.tagEx.indexOf(tag.text) >= 0 ? "Excluded" : "- Exc";
+        excBtn.addEventListener("click", function() {
+          state = H.toggleTagExclude(state, tag.text);
+          renderTagSection();
+          schedulePreview();
+        });
+        acts.appendChild(incBtn);
+        acts.appendChild(excBtn);
+        row.appendChild(label);
+        row.appendChild(acts);
+        el.tagPicker.appendChild(row);
+      });
+    }
+    renderChips(el.tagInChips, state.tagIn, false, function(t) {
+      return t;
+    }, function(t) {
+      state = H.toggleTagInclude(state, t);
+      renderTagSection();
+      schedulePreview();
+    });
+    renderChips(el.tagExcChips, state.tagEx, true, function(t) {
+      return "^" + t;
+    }, function(t) {
+      state = H.toggleTagExclude(state, t);
+      renderTagSection();
+      schedulePreview();
+    });
+    syncDisabledControls();
+    renderActiveSummary();
+  }
+  function renderNoteSection() {
+    if (!el.notePicker) return;
+    var filterText = el.noteSearch ? el.noteSearch.value.trim().toLowerCase() : "";
+    el.notePicker.textContent = "";
+    var matches = (boot.notes || []).filter(function(note) {
+      return !filterText || note.name.toLowerCase().indexOf(filterText) >= 0;
+    }).slice(0, 40);
+    if (matches.length === 0) {
+      var emptyRow = doc.createElement("div");
+      emptyRow.className = "usg-picker-row";
+      emptyRow.textContent = (boot.notes || []).length === 0 ? "No notes loaded." : "No notes match that search.";
+      el.notePicker.appendChild(emptyRow);
+    } else {
+      matches.forEach(function(note) {
+        var row = doc.createElement("div");
+        row.className = "usg-picker-row";
+        var label = doc.createElement("span");
+        label.className = "usg-picker-label";
+        label.textContent = note.name;
+        label.title = note.name;
+        var acts = doc.createElement("span");
+        acts.className = "usg-picker-actions";
+        var incActive = state.noteIn.some(function(item) {
+          return item.uuid === note.uuid;
+        });
+        var excActive = state.noteEx.some(function(item) {
+          return item.uuid === note.uuid;
+        });
+        var incBtn = doc.createElement("button");
+        incBtn.type = "button";
+        incBtn.className = "usg-btn usg-btn-sm";
+        incBtn.textContent = incActive ? "Included" : "+ Inc";
+        incBtn.addEventListener("click", function() {
+          state = H.toggleNote(state, note, "in");
+          renderNoteSection();
+          schedulePreview();
+        });
+        var excBtn = doc.createElement("button");
+        excBtn.type = "button";
+        excBtn.className = "usg-btn usg-btn-sm";
+        excBtn.textContent = excActive ? "Excluded" : "- Exc";
+        excBtn.addEventListener("click", function() {
+          state = H.toggleNote(state, note, "ex");
+          renderNoteSection();
+          schedulePreview();
+        });
+        acts.appendChild(incBtn);
+        acts.appendChild(excBtn);
+        row.appendChild(label);
+        row.appendChild(acts);
+        el.notePicker.appendChild(row);
+      });
+    }
+    renderChips(el.noteInChips, state.noteIn, false, function(n) {
+      return n.name;
+    }, function(n) {
+      state = H.toggleNote(state, n, "in");
+      renderNoteSection();
+      schedulePreview();
+    });
+    renderChips(el.noteExcChips, state.noteEx, true, function(n) {
+      return "^" + n.name;
+    }, function(n) {
+      state = H.toggleNote(state, n, "ex");
+      renderNoteSection();
+      schedulePreview();
+    });
+    syncDisabledControls();
+    renderActiveSummary();
+  }
+  function renderPreview() {
+    if (!el.urlBox) return;
+    el.urlBox.textContent = "";
+    var canOpenUrl = Boolean(preview.hasFilters && preview.hasModeMatch && preview.baseUrl);
+    el.urlBox.classList.toggle("is-ready", canOpenUrl);
+    if (canOpenUrl) {
+      var link = doc.createElement("a");
+      link.id = "usg-generated-link";
+      link.className = "usg-url-link";
+      link.href = preview.baseUrl;
+      link.textContent = preview.baseUrl;
+      link.addEventListener("click", function(event) {
+        event.preventDefault();
+        handleNavigate();
+      });
+      el.urlBox.appendChild(link);
+    } else {
+      var placeholder = doc.createElement("span");
+      placeholder.className = "usg-url-placeholder";
+      placeholder.textContent = !preview.hasFilters ? "Select at least one filter to generate a link." : "No selected filter applies to the current Search In mode.";
+      el.urlBox.appendChild(placeholder);
+    }
+    if (el.queryBox) {
+      el.queryBox.textContent = "";
+      if (preview.baseSearch) {
+        el.queryBox.textContent = preview.baseSearch;
+      } else {
+        var qEmpty = doc.createElement("span");
+        qEmpty.className = "usg-url-placeholder";
+        qEmpty.textContent = "No query terms yet.";
+        el.queryBox.appendChild(qEmpty);
+      }
+    }
+    var warnings = [];
+    if (preview.hasFilters && !preview.hasModeMatch) {
+      warnings.push("Selected filters are not supported in this Search In mode.");
+    }
+    if (preview.skippedFilters && preview.skippedFilters.length > 0) {
+      warnings.push("Skipped in URL: " + preview.skippedFilters.join(", "));
+    }
+    if (el.unknownGroupsWarn) {
+      if (preview.unknownGroups && preview.unknownGroups.length > 0) {
+        el.unknownGroupsWarn.classList.remove("usg-hidden");
+        el.unknownGroupsWarn.textContent = "Unrecognized groups: " + preview.unknownGroups.join(", ");
+      } else {
+        el.unknownGroupsWarn.classList.add("usg-hidden");
+        el.unknownGroupsWarn.textContent = "";
+      }
+    }
+    if (el.warningBox) {
+      if (warnings.length > 0) {
+        el.warningBox.classList.remove("usg-hidden");
+        el.warningBox.textContent = warnings.join(" | ");
+      } else {
+        el.warningBox.classList.add("usg-hidden");
+        el.warningBox.textContent = "";
+      }
+    }
+    var canSaveReport = Boolean(preview.hasFilters && preview.hasModeMatch);
+    if (el.previewStateText) {
+      el.previewStateText.textContent = canOpenUrl ? "Link Ready" : preview.hasFilters ? "Mode Mismatch" : "Waiting";
+    }
+    if (el.previewState) {
+      el.previewState.className = "usg-badge" + (canOpenUrl ? " is-primary" : preview.hasFilters ? " is-warn" : "");
+    }
+    if (el.openBtn) el.openBtn.disabled = !canOpenUrl;
+    if (el.copyUrlBtn) el.copyUrlBtn.disabled = !canOpenUrl;
+    if (el.copyQueryBtn) el.copyQueryBtn.disabled = !preview.baseSearch;
+    if (el.saveNoteBtn) el.saveNoteBtn.disabled = !canSaveReport;
+    if (el.saveHistoryBtn) el.saveHistoryBtn.disabled = !canOpenUrl;
+    if (el.stickyOpenBtn) el.stickyOpenBtn.disabled = !canOpenUrl;
+    if (el.stickyCopyBtn) el.stickyCopyBtn.disabled = !canOpenUrl;
+    updateHeight();
+  }
+  function resetPreview() {
+    preview = {
+      baseUrl: "",
+      baseSearch: "",
+      hasFilters: false,
+      hasModeMatch: false,
+      skippedFilters: [],
+      unknownGroups: []
+    };
+    renderPreview();
+  }
+  function buildPreviewPayload() {
+    var payload = H.buildCriteriaPayload(state);
+    payload._state = buildStateSnapshot();
+    return payload;
+  }
+  function refreshPreview() {
+    var seq = ++previewSeq;
+    callPlugin("preview", buildPreviewPayload()).then(function(res) {
+      if (seq !== previewSeq || !res) return;
+      preview = res;
+      renderPreview();
+    }).catch(function(err) {
+      if (seq !== previewSeq) return;
+      resetPreview();
+      showStatus(err && err.message ? err.message : String(err), "error");
+    });
+  }
+  function schedulePreview() {
+    renderActiveSummary();
+    persistStateLocally();
+    showStatus("", "");
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(refreshPreview, 50);
+  }
+  function handleNavigate() {
+    if (!preview.baseUrl) return;
+    showStatus("Opening link in Amplenote...", "");
+    callPlugin("navigate", { url: preview.baseUrl }).then(function() {
+      recordHistory2();
+      showStatus("Navigated to search view.", "success");
+    }).catch(function(err) {
+      showStatus(err && err.message ? err.message : String(err), "error");
+    });
+  }
+  function flashButtonText(buttonEl, tempText) {
+    var span = buttonEl ? buttonEl.querySelector("span") : null;
+    if (!span) return;
+    var orig = span.textContent;
+    span.textContent = tempText;
+    setTimeout(function() {
+      span.textContent = orig;
+    }, 1400);
+  }
+  function copyText(text, label, buttonEl) {
+    if (!text) return;
+    if (win.navigator && win.navigator.clipboard && typeof win.navigator.clipboard.writeText === "function") {
+      win.navigator.clipboard.writeText(text).then(function() {
+        showStatus(label + " copied to clipboard.", "success");
+        flashButtonText(buttonEl, "Copied!");
+      }).catch(function() {
+        showStatus("Clipboard permission denied.", "error");
+      });
+      return;
+    }
+    showStatus("Clipboard API unavailable in this environment.", "error");
+  }
+  function addTagsFromInput(isExclude) {
+    if (!el.tagSearch) return;
+    var tokens = H.splitCsv(el.tagSearch.value);
+    if (tokens.length === 0) return;
+    tokens.forEach(function(tag) {
+      state = isExclude ? H.toggleTagExclude(state, tag) : H.toggleTagInclude(state, tag);
+    });
+    el.tagSearch.value = "";
+    renderTagSection();
+    schedulePreview();
+  }
+  function applyPreset(preset) {
+    if (!preset) return;
+    state.taskOrnote = preset.taskOrnote || "";
+    state.groupIn = (preset.groupIn || []).slice();
+    state.groupEx = [];
+    state.groupExtraIn = "";
+    state.groupExtraEx = "";
+    if (el.groupExtraIn) el.groupExtraIn.value = "";
+    if (el.groupExtraExc) el.groupExtraExc.value = "";
+    renderModeState(true);
+    renderGroups();
+    persistStateLocally();
+    refreshPreview();
+    showStatus(preset.label, "success");
+  }
+  function resetAll() {
+    state = H.createEmptyState();
+    collapsedSections = null;
+    if (el.groupExtraIn) el.groupExtraIn.value = "";
+    if (el.groupExtraExc) el.groupExtraExc.value = "";
+    if (el.tagSearch) el.tagSearch.value = "";
+    if (el.noteSearch) el.noteSearch.value = "";
+    if (el.keyword) el.keyword.value = "";
+    if (el.exactMatch) el.exactMatch.checked = false;
+    if (el.excludeSubtags) el.excludeSubtags.checked = false;
+    var storage = getStorage();
+    if (storage) {
+      try {
+        storage.removeItem(STATE_STORAGE_KEY);
+      } catch {
+      }
+    }
+    callPlugin("resetState", {}).catch(function() {
+    });
+    renderModeState(true);
+    renderGroups();
+    renderTagSection();
+    renderNoteSection();
+    refreshPreview();
+    showStatus("Filters reset.", "");
+  }
+  var listeners = [
+    [el.themeBtn, "click", function() {
+      applyThemeByIndex(themeIndex + 1, true);
+      var theme = (boot.themes || [])[themeIndex];
+      if (theme) showStatus("Theme switched to " + theme.label + ".", "");
+    }],
+    [el.collapseAllBtn, "click", function() {
+      setAllSectionsCollapsed(true);
+    }],
+    [el.expandAllBtn, "click", function() {
+      setAllSectionsCollapsed(false);
+    }],
+    [el.groupExtraIn, "input", function() {
+      state.groupExtraIn = el.groupExtraIn.value;
+      renderGroups();
+      schedulePreview();
+    }],
+    [el.groupExtraExc, "input", function() {
+      state.groupExtraEx = el.groupExtraExc.value;
+      renderGroups();
+      schedulePreview();
+    }],
+    [byId("usg-tag-add-inc"), "click", function() {
+      addTagsFromInput(false);
+    }],
+    [byId("usg-tag-add-exc"), "click", function() {
+      addTagsFromInput(true);
+    }],
+    [el.tagSearch, "input", renderTagSection],
+    [el.tagSearch, "keydown", function(event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        addTagsFromInput(false);
+      }
+    }],
+    [el.noteSearch, "input", renderNoteSection],
+    [el.excludeSubtags, "change", function() {
+      state.excludeSubtags = el.excludeSubtags.checked;
+      schedulePreview();
+    }],
+    [el.keyword, "input", function() {
+      state.searchTxt = el.keyword.value;
+      schedulePreview();
+    }],
+    [el.exactMatch, "change", function() {
+      state.exactMatch = el.exactMatch.checked;
+      schedulePreview();
+    }],
+    [el.openBtn, "click", handleNavigate],
+    [el.stickyOpenBtn, "click", handleNavigate],
+    [el.copyUrlBtn, "click", function() {
+      copyText(preview.baseUrl, "URL", el.copyUrlBtn);
+    }],
+    [el.stickyCopyBtn, "click", function() {
+      copyText(preview.baseUrl, "URL", el.stickyCopyBtn);
+    }],
+    [el.copyQueryBtn, "click", function() {
+      copyText(preview.baseSearch, "Search query", el.copyQueryBtn);
+    }],
+    [el.saveNoteBtn, "click", function() {
+      showStatus("Saving report to new note...", "");
+      callPlugin("saveToNewNote", buildPreviewPayload()).then(function(res) {
+        recordHistory2();
+        showStatus(res && res.message || "Saved to URL-Search Report.", "success");
+      }).catch(function(err) {
+        showStatus(err && err.message ? err.message : String(err), "error");
+      });
+    }],
+    [el.saveHistoryBtn, "click", function() {
+      if (!preview || !preview.baseUrl || !preview.hasModeMatch) return;
+      recordHistory2();
+      flashButtonText(el.saveHistoryBtn, "Saved!");
+      showStatus("Saved link to history.", "success");
+    }],
+    [
+      el.resetBtn,
+      "click",
+      guardDestructiveButton({
+        getNode: function() {
+          return el.resetBtn;
+        },
+        originalText: "Reset",
+        confirmText: "Confirm reset?",
+        onConfirm: resetAll
+      })
+    ],
+    [el.expandBtn, "click", function() {
+      persistStateLocally();
+      callPlugin("saveUiState", buildStateSnapshot()).then(function() {
+        return callPlugin("openFullScreen", {});
+      }).catch(function(err) {
+        showStatus(err && err.message ? err.message : String(err), "error");
+      });
+    }],
+    [el.historyBtn, "click", openHistoryModal],
+    [el.historyCloseBtn, "click", closeHistoryModal],
+    [
+      el.historyClearBtn,
+      "click",
+      guardDestructiveButton({
+        getNode: function() {
+          return el.historyClearBtn;
+        },
+        originalText: "Clear",
+        confirmText: "Confirm clear?",
+        onConfirm: clearHistory
+      })
+    ]
+  ];
+  function bindListeners() {
+    listeners.forEach(function(entry) {
+      var node = entry[0];
+      if (!node || typeof node.addEventListener !== "function") return;
+      node.addEventListener(entry[1], entry[2]);
+    });
+    Array.prototype.forEach.call(doc.querySelectorAll(".usg-preset-btn"), function(btn) {
+      btn.addEventListener("click", function() {
+        applyPreset(config.presets[btn.getAttribute("data-preset")]);
+      });
+    });
+    Array.prototype.forEach.call(doc.querySelectorAll(".usg-collapse-btn"), function(btn) {
+      btn.addEventListener("click", function() {
+        var targetId = btn.getAttribute("data-collapse-target");
+        var card = targetId ? doc.getElementById(targetId) : null;
+        if (!card) return;
+        var collapsed = card.classList.toggle("is-collapsed");
+        btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        collapsedSections = collapsedSections || {};
+        if (card.id) collapsedSections[card.id] = collapsed;
+        persistStateLocally();
+        callPlugin("saveUiState", buildStateSnapshot()).catch(function() {
+        });
+        updateHeight();
+      });
+    });
+    if (el.modeTabs) {
+      Array.prototype.forEach.call(el.modeTabs.querySelectorAll(".usg-mode-btn"), function(btn) {
+        btn.addEventListener("click", function() {
+          state.taskOrnote = btn.getAttribute("data-mode") || "";
+          renderModeState(true);
+          schedulePreview();
+        });
+      });
+    }
+    var opChips = byId("usg-op-chips");
+    if (opChips) {
+      Array.prototype.forEach.call(opChips.querySelectorAll(".usg-op-btn"), function(btn) {
+        btn.addEventListener("click", function() {
+          var token = btn.getAttribute("data-insert") || "";
+          if (!el.keyword) return;
+          el.keyword.value = (el.keyword.value || "") + token;
+          state.searchTxt = el.keyword.value;
+          el.keyword.focus();
+          schedulePreview();
+        });
+      });
+    }
+    if (el.historyModal) {
+      el.historyModal.addEventListener("click", function(event) {
+        if (event.target === el.historyModal) closeHistoryModal();
+      });
+    }
+    doc.addEventListener("keydown", function(event) {
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        if (preview.hasFilters && preview.hasModeMatch && preview.baseUrl) {
+          event.preventDefault();
+          handleNavigate();
+        }
+      } else if (event.key === "Escape") {
+        if (el.historyModal && !el.historyModal.classList.contains("usg-hidden")) {
+          closeHistoryModal();
+        } else {
+          showStatus("", "");
+        }
+      }
+    });
+  }
+  function init() {
+    initTheme();
+    initSavedState();
+    initHistory();
+    bindListeners();
+    renderModeState(false);
+    renderGroups();
+    renderTagSection();
+    renderNoteSection();
+    renderPreview();
+    renderHistoryBadge();
+    var hasFilters = state.groupIn.length || state.groupEx.length || state.groupExtraIn || state.groupExtraEx || state.tagIn.length || state.tagEx.length || state.noteIn.length || state.noteEx.length || state.searchTxt && state.searchTxt.trim();
+    if (!boot.initialPreview && hasFilters) {
+      refreshPreview();
+    }
+    if (typeof win.ResizeObserver === "function") {
+      win.ResizeObserver(updateHeight).observe(doc.body);
+    }
+  }
+  return {
+    init,
+    // Test/inspection hooks that expose state transitions.
+    _internals: {
+      getState: function() {
+        return H.cloneState(state);
+      },
+      getHistory: function() {
+        return history.slice();
+      },
+      getPreview: function() {
+        return preview;
+      },
+      buildSnapshot: buildStateSnapshot,
+      buildPayload: function() {
+        return H.buildCriteriaPayload(state);
+      },
+      applyPreset,
+      resetAll,
+      renderGroups
+    }
+  };
+}
+
+// anp-04-url-search-gui/lib/ui/embedState.js
+function createEmptyState() {
+  return {
+    taskOrnote: "",
+    groupIn: [],
+    groupEx: [],
+    groupExtraIn: "",
+    groupExtraEx: "",
+    tagIn: [],
+    tagEx: [],
+    noteIn: [],
+    noteEx: [],
+    searchTxt: "",
+    exactMatch: false,
+    excludeSubtags: false
+  };
+}
+function splitCsv(text) {
+  if (typeof text !== "string") return [];
+  return text.split(",").map((item) => item.trim()).filter(Boolean);
+}
+function mergeUnique(baseList, extraText) {
+  const out = Array.isArray(baseList) ? baseList.slice() : [];
+  for (const item of splitCsv(extraText)) {
+    if (out.indexOf(item) === -1) out.push(item);
+  }
+  return out;
+}
+function removeValue(list, text, value) {
+  const nextList = (Array.isArray(list) ? list : []).filter((item) => item !== value);
+  const nextText = splitCsv(text).filter((item) => item !== value).join(", ");
+  return { list: nextList, text: nextText };
+}
+function cloneState(state) {
+  const base = createEmptyState();
+  const source = state && typeof state === "object" ? state : {};
+  return {
+    taskOrnote: typeof source.taskOrnote === "string" ? source.taskOrnote : base.taskOrnote,
+    groupIn: Array.isArray(source.groupIn) ? source.groupIn.slice() : [],
+    groupEx: Array.isArray(source.groupEx) ? source.groupEx.slice() : [],
+    groupExtraIn: typeof source.groupExtraIn === "string" ? source.groupExtraIn : "",
+    groupExtraEx: typeof source.groupExtraEx === "string" ? source.groupExtraEx : "",
+    tagIn: Array.isArray(source.tagIn) ? source.tagIn.slice() : [],
+    tagEx: Array.isArray(source.tagEx) ? source.tagEx.slice() : [],
+    noteIn: Array.isArray(source.noteIn) ? source.noteIn.map((item) => ({ uuid: item?.uuid, name: item?.name })) : [],
+    noteEx: Array.isArray(source.noteEx) ? source.noteEx.map((item) => ({ uuid: item?.uuid, name: item?.name })) : [],
+    searchTxt: typeof source.searchTxt === "string" ? source.searchTxt : "",
+    exactMatch: Boolean(source.exactMatch),
+    excludeSubtags: Boolean(source.excludeSubtags)
+  };
+}
+function getMergedGroups(state) {
+  return {
+    groupIn: mergeUnique(state?.groupIn, state?.groupExtraIn),
+    groupEx: mergeUnique(state?.groupEx, state?.groupExtraEx)
+  };
+}
+function togglePair(state, cfg, value, side) {
+  if (typeof value !== "string" || !value) return state;
+  const next = cloneState(state);
+  const targetListKey = side === "in" ? cfg.listIn : cfg.listEx;
+  const otherListKey = side === "in" ? cfg.listEx : cfg.listIn;
+  const targetExtraKey = side === "in" ? cfg.extraIn : cfg.extraEx;
+  const otherExtraKey = side === "in" ? cfg.extraEx : cfg.extraIn;
+  const mergedTarget = mergeUnique(next[targetListKey], targetExtraKey ? next[targetExtraKey] : "");
+  const isActive = mergedTarget.indexOf(value) >= 0;
+  if (isActive) {
+    const target = removeValue(next[targetListKey], targetExtraKey ? next[targetExtraKey] : "", value);
+    next[targetListKey] = target.list;
+    if (targetExtraKey) next[targetExtraKey] = target.text;
+    const other2 = removeValue(next[otherListKey], otherExtraKey ? next[otherExtraKey] : "", value);
+    next[otherListKey] = other2.list;
+    if (otherExtraKey) next[otherExtraKey] = other2.text;
+    return next;
+  }
+  if (next[targetListKey].indexOf(value) === -1) next[targetListKey].push(value);
+  const other = removeValue(next[otherListKey], otherExtraKey ? next[otherExtraKey] : "", value);
+  next[otherListKey] = other.list;
+  if (otherExtraKey) next[otherExtraKey] = other.text;
+  return next;
+}
+var EMBED_STATE_FUNCTIONS = {
+  createEmptyState,
+  splitCsv,
+  mergeUnique,
+  removeValue,
+  cloneState,
+  getMergedGroups,
+  togglePair,
+  toggleGroupInclude,
+  toggleGroupExclude,
+  toggleTagInclude,
+  toggleTagExclude,
+  toggleNote,
+  buildCriteriaPayload,
+  normalizeSnapshot,
+  sanitizeHexColor,
+  getModeCapabilities,
+  trimHistory,
+  addHistoryEntry,
+  togglePinHistoryEntry,
+  removeHistoryEntry,
+  clearUnpinnedHistory,
+  normalizeHistory
+};
+function toggleGroupInclude(state, value) {
+  return togglePair(
+    state,
+    { listIn: "groupIn", extraIn: "groupExtraIn", listEx: "groupEx", extraEx: "groupExtraEx" },
+    value,
+    "in"
+  );
+}
+function toggleGroupExclude(state, value) {
+  return togglePair(
+    state,
+    { listIn: "groupIn", extraIn: "groupExtraIn", listEx: "groupEx", extraEx: "groupExtraEx" },
+    value,
+    "ex"
+  );
+}
+function toggleTagInclude(state, value) {
+  return togglePair(
+    state,
+    { listIn: "tagIn", extraIn: null, listEx: "tagEx", extraEx: null },
+    value,
+    "in"
+  );
+}
+function toggleTagExclude(state, value) {
+  return togglePair(
+    state,
+    { listIn: "tagIn", extraIn: null, listEx: "tagEx", extraEx: null },
+    value,
+    "ex"
+  );
+}
+function toggleNote(state, note, side) {
+  if (!note || typeof note.uuid !== "string" || !note.uuid) return state;
+  const next = cloneState(state);
+  const inIdx = next.noteIn.findIndex((item) => item.uuid === note.uuid);
+  const exIdx = next.noteEx.findIndex((item) => item.uuid === note.uuid);
+  const listKey = side === "in" ? "noteIn" : "noteEx";
+  const otherKey = side === "in" ? "noteEx" : "noteIn";
+  if (next[listKey].some((item) => item.uuid === note.uuid)) {
+    next[listKey] = next[listKey].filter((item) => item.uuid !== note.uuid);
+    return next;
+  }
+  next[listKey] = next[listKey].concat([{ uuid: note.uuid, name: note.name }]);
+  next[otherKey] = next[otherKey].filter((item) => item.uuid !== note.uuid);
+  void inIdx;
+  void exIdx;
+  return next;
+}
+function buildCriteriaPayload(state) {
+  const merged = getMergedGroups(state);
+  const groupEx = merged.groupEx.filter((value) => merged.groupIn.indexOf(value) === -1);
+  return {
+    taskOrnote: state?.taskOrnote || "",
+    groupIn: merged.groupIn,
+    groupEx,
+    groupExtraIn: state?.groupExtraIn || "",
+    groupExtraEx: state?.groupExtraEx || "",
+    tagIn: Array.isArray(state?.tagIn) ? state.tagIn.slice() : [],
+    tagEx: Array.isArray(state?.tagEx) ? state.tagEx.slice() : [],
+    noteIn: Array.isArray(state?.noteIn) ? state.noteIn.map((item) => ({ uuid: item.uuid, name: item.name })) : [],
+    noteEx: Array.isArray(state?.noteEx) ? state.noteEx.map((item) => ({ uuid: item.uuid, name: item.name })) : [],
+    searchTxt: state?.searchTxt || "",
+    exactMatch: Boolean(state?.exactMatch),
+    excludeSubtags: Boolean(state?.excludeSubtags)
+  };
+}
+function normalizeSnapshot(snap) {
+  const state = cloneState(snap && typeof snap === "object" ? snap : {});
+  const merged = getMergedGroups(state);
+  state.groupEx = merged.groupEx.filter((value) => merged.groupIn.indexOf(value) === -1);
+  const collapsedSections = snap && typeof snap === "object" && snap.collapsedSections && typeof snap.collapsedSections === "object" ? { ...snap.collapsedSections } : null;
+  return { state, collapsedSections };
+}
+function sanitizeHexColor(color) {
+  if (typeof color !== "string") return "";
+  const match = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(color.trim());
+  return match ? `#${match[1]}` : "";
+}
+function getModeCapabilities(taskOrnote, capabilities) {
+  const map = capabilities && typeof capabilities === "object" ? capabilities : {};
+  return map[taskOrnote] || map[""] || { name: "Notes", label: "", groups: true, tags: true, notes: false, keyword: true };
+}
+function trimHistory(list, max) {
+  const limit = Math.max(1, max);
+  if (list.length <= limit) return list.slice();
+  const pinned = list.filter((item) => item && item.pinned);
+  const unpinned = list.filter((item) => !item || !item.pinned);
+  const keepUnpinned = unpinned.slice(0, Math.max(0, limit - pinned.length));
+  const keep = /* @__PURE__ */ new Set([...pinned, ...keepUnpinned]);
+  return list.filter((item) => keep.has(item));
+}
+function addHistoryEntry(history, entry, max) {
+  if (!entry || typeof entry.url !== "string" || !entry.url) {
+    return Array.isArray(history) ? history.slice() : [];
+  }
+  const existing = Array.isArray(history) ? history : [];
+  const previous = existing.find(
+    (item) => item && item.url === entry.url && item.baseSearch === (entry.baseSearch || "")
+  );
+  const record = {
+    url: entry.url,
+    baseSearch: typeof entry.baseSearch === "string" ? entry.baseSearch : "",
+    taskOrnote: typeof entry.taskOrnote === "string" ? entry.taskOrnote : "",
+    at: typeof entry.at === "string" ? entry.at : (/* @__PURE__ */ new Date()).toISOString(),
+    pinned: Boolean(previous ? previous.pinned : entry.pinned)
+  };
+  const deduped = existing.filter(
+    (item) => item && !(item.url === record.url && item.baseSearch === record.baseSearch)
+  );
+  return trimHistory([record, ...deduped], max);
+}
+function togglePinHistoryEntry(history, url, baseSearch, maxPinned) {
+  const list = Array.isArray(history) ? history : [];
+  const key = typeof baseSearch === "string" ? baseSearch : "";
+  const target = list.find((item) => item && item.url === url && (item.baseSearch || "") === key);
+  if (!target) return list.slice();
+  const willPin = !target.pinned;
+  let next = list.map(
+    (item) => item === target ? { ...item, pinned: willPin } : item
+  );
+  if (willPin) {
+    const pins = next.filter((item) => item && item.pinned);
+    const cap = Math.max(0, maxPinned);
+    while (pins.length > cap) {
+      const oldest = pins.pop();
+      next = next.map((item) => item === oldest ? { ...item, pinned: false } : item);
+    }
+  }
+  return next;
+}
+function removeHistoryEntry(history, url, baseSearch) {
+  const list = Array.isArray(history) ? history : [];
+  if (typeof url !== "string" || !url) return list.slice();
+  const key = typeof baseSearch === "string" ? baseSearch : "";
+  return list.filter((item) => !(item && item.url === url && (item.baseSearch || "") === key));
+}
+function clearUnpinnedHistory(history) {
+  const list = Array.isArray(history) ? history : [];
+  return list.filter((item) => Boolean(item && item.pinned));
+}
+function normalizeHistory(raw, max, maxPinned) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item.url !== "string" || !item.url) continue;
+    if (out.some((existing) => existing.url === item.url && existing.baseSearch === item.baseSearch)) {
+      continue;
+    }
+    out.push({
+      url: item.url,
+      baseSearch: typeof item.baseSearch === "string" ? item.baseSearch : "",
+      taskOrnote: typeof item.taskOrnote === "string" ? item.taskOrnote : "",
+      at: typeof item.at === "string" ? item.at : "",
+      pinned: Boolean(item.pinned)
+    });
+    if (out.length >= max) break;
+  }
+  if (typeof maxPinned === "number") {
+    let pinnedSeen = 0;
+    return out.map((item) => {
+      if (!item.pinned) return item;
+      pinnedSeen += 1;
+      return pinnedSeen > maxPinned ? { ...item, pinned: false } : item;
+    });
+  }
+  return out;
+}
+
+// anp-04-url-search-gui/lib/ui/embedScript.js
+function serializeLiteral(value) {
+  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+function serializeStateHelpers() {
+  return Object.keys(EMBED_STATE_FUNCTIONS).map((name) => `    var ${name} = ${EMBED_STATE_FUNCTIONS[name].toString()};`).join("\n");
+}
+function buildEmbedScriptBody(boot, config) {
+  return `
+(function() {
+    var BOOT = ${serializeLiteral(boot)};
+    var CONFIG = ${serializeLiteral(config)};
+    var HELPERS = (function() {
+${serializeStateHelpers()}
+        return {
+            createEmptyState,
+            splitCsv,
+            mergeUnique,
+            cloneState,
+            getMergedGroups,
+            toggleGroupInclude,
+            toggleGroupExclude,
+            toggleTagInclude,
+            toggleTagExclude,
+            toggleNote,
+            buildCriteriaPayload,
+            normalizeSnapshot,
+            sanitizeHexColor,
+            getModeCapabilities,
+            trimHistory,
+            addHistoryEntry,
+            togglePinHistoryEntry,
+            removeHistoryEntry,
+            clearUnpinnedHistory,
+            normalizeHistory
+        };
+    })();
+    var createController = ${createEmbedController.toString()};
+    var controller = createController({
+        win: window,
+        doc: document,
+        boot: BOOT,
+        config: CONFIG,
+        helpers: HELPERS
+    });
+    controller.init();
+})();`;
+}
+
 // anp-04-url-search-gui/lib/ui/embedHtml.js
+var EMBED_PRESETS = {
+  "untagged-tasks": { taskOrnote: "", groupIn: ["untagged"], label: "Untagged Notes preset applied." },
+  "edited-today": { taskOrnote: "", groupIn: ["today"], label: "Edited Today preset applied." },
+  "shared-with-me": { taskOrnote: "", groupIn: ["shareReceived"], label: "Shared with Me preset applied." },
+  "active-plugins": { taskOrnote: "", groupIn: ["plugin"], label: "Active Plugins preset applied." },
+  "vault-notes": { taskOrnote: "", groupIn: ["vault"], label: "Vault Notes preset applied." }
+};
 var SVG_ICONS = {
   searchSpark: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>',
   layers: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
@@ -1993,29 +3894,27 @@ var SVG_ICONS = {
   external: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/></svg>',
   copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
   save: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>',
-  insert: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>',
   expand: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>',
   reset: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>',
   chevron: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>',
   palette: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>',
   collapseAll: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/></svg>',
-  expandAll: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>'
+  expandAll: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>',
+  history: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>',
+  close: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>'
 };
 var EMBED_THEMES = [
-  { id: "light-teal", label: "Mint Studio (Light 1/4)", mode: "light" },
-  { id: "light-ocean", label: "Nordic Slate (Light 2/4)", mode: "light" },
-  { id: "light-paper", label: "Warm Paper (Light 3/4)", mode: "light" },
-  { id: "light-lavender", label: "Violet Mist (Light 4/4)", mode: "light" },
-  { id: "dark-midnight", label: "Midnight Teal (Dark 1/4)", mode: "dark" },
-  { id: "dark-obsidian", label: "Obsidian Gold (Dark 2/4)", mode: "dark" },
-  { id: "dark-nord", label: "Arctic Aurora (Dark 3/4)", mode: "dark" },
-  { id: "dark-forest", label: "Emerald Night (Dark 4/4)", mode: "dark" }
+  { id: "light-teal", label: "Mint Studio", mode: "light" },
+  { id: "light-ocean", label: "Nordic Slate", mode: "light" },
+  { id: "light-paper", label: "Warm Paper", mode: "light" },
+  { id: "light-lavender", label: "Violet Mist", mode: "light" },
+  { id: "dark-midnight", label: "Midnight Teal", mode: "dark" },
+  { id: "dark-obsidian", label: "Obsidian Gold", mode: "dark" },
+  { id: "dark-nord", label: "Arctic Aurora", mode: "dark" },
+  { id: "dark-forest", label: "Emerald Night", mode: "dark" }
 ];
 function escapeHtml(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
-function serializeJsonForScript(value) {
-  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
 function normalizeNoteItems(notes) {
   if (!Array.isArray(notes)) return [];
@@ -2037,7 +3936,8 @@ function renderSearchGuiHtml(options = {}) {
     searchInOptions = SEARCH_IN_OPTIONS,
     canInsertInNote = false,
     initialState = null,
-    initialPreview = null
+    initialPreview = null,
+    initialHistory = []
   } = options;
   const isPeek = renderTarget === "peekViewer";
   const viewMode = isPeek ? "peek" : "fullscreen";
@@ -2050,7 +3950,15 @@ function renderSearchGuiHtml(options = {}) {
     groupOptions: Array.isArray(groupOptions) ? groupOptions.filter((opt) => opt.value) : [],
     searchInOptions: Array.isArray(searchInOptions) ? searchInOptions : [],
     initialState: initialState && typeof initialState === "object" ? initialState : null,
-    initialPreview: initialPreview && typeof initialPreview === "object" ? initialPreview : null
+    initialPreview: initialPreview && typeof initialPreview === "object" ? initialPreview : null,
+    initialHistory: Array.isArray(initialHistory) ? initialHistory : []
+  };
+  const scriptConfig = {
+    modeCapabilities: MODE_CAPABILITIES,
+    historyMax: HISTORY_CONFIG.max,
+    historyMaxPinned: HISTORY_CONFIG.maxPinned,
+    confirmTimeoutMs: EMBED_CONFIG.confirmTimeoutMs,
+    presets: EMBED_PRESETS
   };
   const modeButtonsHtml = bootstrap.searchInOptions.map((opt) => {
     const shortLabel = opt.label.split(" (")[0];
@@ -2081,6 +3989,7 @@ function renderSearchGuiHtml(options = {}) {
             </div>
         </div>
         <div class="usg-header-actions">
+            <button type="button" class="usg-btn" id="usg-history-btn" title="View previously generated search links">${SVG_ICONS.history}<span>History</span><span class="usg-count-pill" id="usg-history-count">0</span></button>
             <button type="button" class="usg-btn" id="usg-theme-btn" title="Cycle between 4 Light and 4 Dark themes">${SVG_ICONS.palette}<span id="usg-theme-label">Theme</span></button>
             ${expandButtonHtml}
             <button type="button" class="usg-btn" id="usg-reset-btn" title="Clear all filters">${SVG_ICONS.reset}<span>Reset</span></button>
@@ -2099,7 +4008,7 @@ function renderSearchGuiHtml(options = {}) {
                 </div>
                 <div class="usg-segmented" role="tablist" aria-label="Search target mode" id="usg-mode-tabs">${modeButtonsHtml}</div>
                 <div class="usg-presets-row" id="usg-presets-row" aria-label="Quick presets">
-                    <button type="button" class="usg-preset-btn" data-preset="untagged-tasks">Untagged Tasks</button>
+                    <button type="button" class="usg-preset-btn" data-preset="untagged-tasks">Untagged Notes</button>
                     <button type="button" class="usg-preset-btn" data-preset="edited-today">Edited Today</button>
                     <button type="button" class="usg-preset-btn" data-preset="shared-with-me">Shared w/ Me</button>
                     <button type="button" class="usg-preset-btn" data-preset="active-plugins">Active Plugins</button>
@@ -2269,7 +4178,7 @@ function renderSearchGuiHtml(options = {}) {
                     <button type="button" class="usg-btn" id="usg-copy-url-btn" disabled>${SVG_ICONS.copy}<span>Copy URL</span></button>
                     <button type="button" class="usg-btn" id="usg-copy-query-btn" disabled>${SVG_ICONS.copy}<span>Copy Query</span></button>
                     <button type="button" class="usg-btn" id="usg-save-note-btn" disabled>${SVG_ICONS.save}<span>Save to New Note</span></button>
-                    <button type="button" class="usg-btn" id="usg-insert-btn" disabled>${SVG_ICONS.insert}<span>Insert in Note</span></button>
+                    <button type="button" class="usg-btn" id="usg-save-history-btn" disabled title="Save this generated search link to History">${SVG_ICONS.history}<span>Save to History</span></button>
                 </div>
 
                 <div class="usg-shortcut-hint">Tip: Press Ctrl/Cmd + Enter when Link Ready to open</div>
@@ -2287,1064 +4196,26 @@ function renderSearchGuiHtml(options = {}) {
     </div>
 </div>
 
+<div class="usg-history-modal usg-hidden" id="usg-history-modal" role="dialog" aria-modal="true" aria-label="Search link history" aria-hidden="true">
+    <div class="usg-history-panel">
+        <div class="usg-history-head">
+            <div class="usg-card-title-group">
+                <span class="usg-card-icon">${SVG_ICONS.history}</span>
+                <h2 class="usg-card-title">Link History</h2>
+                <span class="usg-badge" id="usg-history-count-badge">0 saved</span>
+            </div>
+            <div class="usg-card-controls">
+                <button type="button" class="usg-btn usg-btn-sm" id="usg-history-clear-btn" title="Clear unpinned links (pinned entries are kept)">Clear</button>
+                <button type="button" class="usg-btn usg-btn-sm" id="usg-history-close-btn" aria-label="Close history">${SVG_ICONS.close}<span>Close</span></button>
+            </div>
+        </div>
+        <p class="usg-history-hint">Your last 20 generated search links, newest first. Clear keeps pinned entries.</p>
+        <div class="usg-history-list" id="usg-history-list"></div>
+    </div>
+</div>
+
 <script>
-(function() {
-    var BOOT = ${serializeJsonForScript(bootstrap)};
-    var THEME_STORAGE_KEY = "usg_embed_theme";
-    var STATE_STORAGE_KEY = "usg_embed_state";
-    var MODE_META = {
-        "": { name: "Notes", label: "Supports: Groups, Tags, Keyword", groups: true, tags: true, notes: false, keyword: true },
-        "jots": { name: "Jots", label: "Supports: Tags, Keyword", groups: false, tags: true, notes: false, keyword: true },
-        "tasks": { name: "Tasks", label: "Supports: Tags, Note Ref, Keyword", groups: false, tags: true, notes: true, keyword: true },
-        "calendar": { name: "Calendar", label: "Supports: Note Reference only", groups: false, tags: false, notes: true, keyword: false }
-    };
-    var PRESETS = {
-        "untagged-tasks": { taskOrnote: "", groupIn: ["untagged", "taskLists"], label: "Untagged Tasks preset applied." },
-        "edited-today": { taskOrnote: "", groupIn: ["today"], label: "Edited Today preset applied." },
-        "shared-with-me": { taskOrnote: "", groupIn: ["shareReceived"], label: "Shared with Me preset applied." },
-        "active-plugins": { taskOrnote: "", groupIn: ["plugin"], label: "Active Plugins preset applied." },
-        "vault-notes": { taskOrnote: "", groupIn: ["vault"], label: "Vault Notes preset applied." }
-    };
-
-    var state = {
-        taskOrnote: "",
-        groupIn: [],
-        groupEx: [],
-        groupExtraIn: "",
-        groupExtraEx: "",
-        tagIn: [],
-        tagEx: [],
-        noteIn: [],
-        noteEx: [],
-        searchTxt: "",
-        exactMatch: false,
-        excludeSubtags: false
-    };
-
-    var collapsedSections = null;
-
-    var preview = BOOT.initialPreview ? BOOT.initialPreview : {
-        baseUrl: "",
-        baseSearch: "",
-        hasFilters: false,
-        hasModeMatch: false,
-        skippedFilters: [],
-        unknownGroups: []
-    };
-
-    var themeIndex = 0;
-    var previewSeq = 0;
-    var previewTimer = null;
-
-    var elModeTabs = document.getElementById("usg-mode-tabs");
-    var elModeBadge = document.getElementById("usg-mode-badge");
-    var elActiveCount = document.getElementById("usg-active-count");
-    var elActiveSummary = document.getElementById("usg-active-summary");
-    var elActiveChips = document.getElementById("usg-active-chips");
-    var elGroupsCard = document.getElementById("usg-groups-card");
-    var elGroupsBadge = document.getElementById("usg-groups-badge");
-    var elGroupCats = document.getElementById("usg-group-cats");
-    var elGroupExtraIn = document.getElementById("usg-group-extra-in");
-    var elGroupExtraExc = document.getElementById("usg-group-extra-exc");
-    var elUnknownGroupsWarn = document.getElementById("usg-unknown-groups-warn");
-    var elTagsCard = document.getElementById("usg-tags-card");
-    var elTagsBadge = document.getElementById("usg-tags-badge");
-    var elExcludeSubtags = document.getElementById("usg-exclude-subtags");
-    var elTagSearch = document.getElementById("usg-tag-search");
-    var elTagPicker = document.getElementById("usg-tag-picker");
-    var elTagInChips = document.getElementById("usg-tag-in-chips");
-    var elTagExcChips = document.getElementById("usg-tag-exc-chips");
-    var elNotesCard = document.getElementById("usg-notes-card");
-    var elNotesBadge = document.getElementById("usg-notes-badge");
-    var elNoteSearch = document.getElementById("usg-note-search");
-    var elNotePicker = document.getElementById("usg-note-picker");
-    var elNoteInChips = document.getElementById("usg-note-in-chips");
-    var elNoteExcChips = document.getElementById("usg-note-exc-chips");
-    var elKeywordCard = document.getElementById("usg-keyword-card");
-    var elKeywordBadge = document.getElementById("usg-keyword-badge");
-    var elKeyword = document.getElementById("usg-keyword");
-    var elExactMatch = document.getElementById("usg-exact-match");
-    var elUrlBox = document.getElementById("usg-url-box");
-    var elQueryBox = document.getElementById("usg-query-box");
-    var elPreviewState = document.getElementById("usg-preview-state");
-    var elPreviewStateText = document.getElementById("usg-preview-state-text");
-    var elWarningBox = document.getElementById("usg-warning-box");
-    var elStatusBox = document.getElementById("usg-status-box");
-    var elOpenBtn = document.getElementById("usg-open-btn");
-    var elCopyUrlBtn = document.getElementById("usg-copy-url-btn");
-    var elCopyQueryBtn = document.getElementById("usg-copy-query-btn");
-    var elSaveNoteBtn = document.getElementById("usg-save-note-btn");
-    var elInsertBtn = document.getElementById("usg-insert-btn");
-    var elResetBtn = document.getElementById("usg-reset-btn");
-    var elExpandBtn = document.getElementById("usg-expand-btn");
-    var elThemeBtn = document.getElementById("usg-theme-btn");
-    var elThemeLabel = document.getElementById("usg-theme-label");
-    var elCollapseAllBtn = document.getElementById("usg-collapse-all-btn");
-    var elExpandAllBtn = document.getElementById("usg-expand-all-btn");
-    var elStickyMeta = document.getElementById("usg-sticky-meta");
-    var elStickyCopyBtn = document.getElementById("usg-sticky-copy-btn");
-    var elStickyOpenBtn = document.getElementById("usg-sticky-open-btn");
-
-    function updateHeight() {
-        if (typeof window.setAmplenoteEmbedHeight === "function") {
-            window.setAmplenoteEmbedHeight(document.documentElement.scrollHeight);
-        }
-    }
-
-    function applyThemeByIndex(index, persist) {
-        var themes = BOOT.themes || [];
-        if (themes.length === 0) return;
-        themeIndex = ((index % themes.length) + themes.length) % themes.length;
-        var theme = themes[themeIndex];
-        document.documentElement.setAttribute("data-theme", theme.id);
-        elThemeLabel.textContent = theme.label;
-        elThemeBtn.setAttribute("aria-label", "Theme: " + theme.label + ". Click to cycle.");
-        if (persist) {
-            try {
-                if (window.localStorage) {
-                    window.localStorage.setItem(THEME_STORAGE_KEY, theme.id);
-                }
-            } catch (_err) {
-                /* ignore storage restrictions in sandboxed embeds */
-            }
-        }
-    }
-
-    function initTheme() {
-        var themes = BOOT.themes || [];
-        var savedId = "";
-        try {
-            if (window.localStorage) {
-                savedId = window.localStorage.getItem(THEME_STORAGE_KEY) || "";
-            }
-        } catch (_err) {
-            savedId = "";
-        }
-        var foundIdx = themes.findIndex(function(t) { return t.id === savedId; });
-        if (foundIdx >= 0) {
-            applyThemeByIndex(foundIdx, false);
-            return;
-        }
-        var prefersDark =
-            typeof window.matchMedia === "function" &&
-            window.matchMedia("(prefers-color-scheme: dark)").matches;
-        var defaultIdx = themes.findIndex(function(t) {
-            return t.id === (prefersDark ? "dark-midnight" : "light-teal");
-        });
-        applyThemeByIndex(defaultIdx >= 0 ? defaultIdx : 0, false);
-    }
-
-    function buildStateSnapshot() {
-        return {
-            taskOrnote: state.taskOrnote,
-            groupIn: state.groupIn.slice(),
-            groupEx: state.groupEx.slice(),
-            groupExtraIn: state.groupExtraIn,
-            groupExtraEx: state.groupExtraEx,
-            tagIn: state.tagIn.slice(),
-            tagEx: state.tagEx.slice(),
-            noteIn: state.noteIn.slice(),
-            noteEx: state.noteEx.slice(),
-            searchTxt: state.searchTxt,
-            exactMatch: state.exactMatch,
-            excludeSubtags: state.excludeSubtags,
-            collapsedSections: collapsedSections ? Object.assign({}, collapsedSections) : null
-        };
-    }
-
-    function persistStateLocally() {
-        try {
-            if (window.localStorage) {
-                window.localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(buildStateSnapshot()));
-            }
-        } catch (_err) {
-            /* ignore storage restrictions */
-        }
-    }
-
-    function applySavedSnapshot(snap) {
-        if (!snap || typeof snap !== "object") return false;
-        state.taskOrnote = typeof snap.taskOrnote === "string" ? snap.taskOrnote : "";
-        state.groupIn = Array.isArray(snap.groupIn) ? snap.groupIn.slice() : [];
-        state.groupEx = Array.isArray(snap.groupEx) ? snap.groupEx.slice() : [];
-        state.groupExtraIn = typeof snap.groupExtraIn === "string" ? snap.groupExtraIn : "";
-        state.groupExtraEx = typeof snap.groupExtraEx === "string" ? snap.groupExtraEx : "";
-        state.tagIn = Array.isArray(snap.tagIn) ? snap.tagIn.slice() : [];
-        state.tagEx = Array.isArray(snap.tagEx) ? snap.tagEx.slice() : [];
-        state.noteIn = Array.isArray(snap.noteIn) ? snap.noteIn.slice() : [];
-        state.noteEx = Array.isArray(snap.noteEx) ? snap.noteEx.slice() : [];
-        state.searchTxt = typeof snap.searchTxt === "string" ? snap.searchTxt : "";
-        state.exactMatch = Boolean(snap.exactMatch);
-        state.excludeSubtags = Boolean(snap.excludeSubtags);
-        if (snap.collapsedSections && typeof snap.collapsedSections === "object") {
-            collapsedSections = Object.assign({}, snap.collapsedSections);
-        }
-        elGroupExtraIn.value = state.groupExtraIn;
-        elGroupExtraExc.value = state.groupExtraEx;
-        elKeyword.value = state.searchTxt;
-        elExactMatch.checked = state.exactMatch;
-        elExcludeSubtags.checked = state.excludeSubtags;
-        return true;
-    }
-
-    function initSavedState() {
-        if (applySavedSnapshot(BOOT.initialState)) {
-            return;
-        }
-        try {
-            if (window.localStorage) {
-                var raw = window.localStorage.getItem(STATE_STORAGE_KEY);
-                if (raw) {
-                    applySavedSnapshot(JSON.parse(raw));
-                }
-            }
-        } catch (_err) {
-            /* ignore invalid or restricted storage */
-        }
-    }
-
-    function setCardCollapsed(cardEl, collapsed) {
-        if (!cardEl) return;
-        cardEl.classList.toggle("is-collapsed", collapsed);
-        var btn = cardEl.querySelector(".usg-collapse-btn");
-        if (btn) btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    }
-
-    function setCardControlsDisabled(cardEl, disabled) {
-        if (!cardEl) return;
-        cardEl.classList.toggle("is-disabled", disabled);
-        cardEl.setAttribute("aria-disabled", disabled ? "true" : "false");
-        Array.prototype.forEach.call(
-            cardEl.querySelectorAll(".usg-card-body input, .usg-card-body button"),
-            function(el) {
-                el.disabled = disabled;
-            }
-        );
-    }
-
-    function syncDisabledControls() {
-        var meta = MODE_META[state.taskOrnote] || MODE_META[""];
-        setCardControlsDisabled(elGroupsCard, !meta.groups);
-        setCardControlsDisabled(elTagsCard, !meta.tags);
-        setCardControlsDisabled(elNotesCard, !meta.notes);
-        setCardControlsDisabled(elKeywordCard, !meta.keyword);
-        elExactMatch.disabled = !meta.keyword;
-    }
-
-    function setAllSectionsCollapsed(collapsed) {
-        if (!collapsedSections) collapsedSections = {};
-        Array.prototype.forEach.call(document.querySelectorAll(".usg-collapsible"), function(card) {
-            setCardCollapsed(card, collapsed);
-            if (card.id) collapsedSections[card.id] = collapsed;
-        });
-        persistStateLocally();
-        callPlugin("saveUiState", buildStateSnapshot()).catch(function() {});
-        updateHeight();
-    }
-
-    function showStatus(message, tone) {
-        if (!message) {
-            elStatusBox.className = "usg-status usg-hidden";
-            elStatusBox.textContent = "";
-            updateHeight();
-            return;
-        }
-        elStatusBox.className = "usg-status" + (tone ? " is-" + tone : "");
-        elStatusBox.textContent = message;
-        updateHeight();
-    }
-
-    function callPlugin(action, payload) {
-        if (typeof window.callAmplenotePlugin !== "function") {
-            return Promise.reject(new Error("Host plugin bridge unavailable."));
-        }
-        return window.callAmplenotePlugin(action, payload);
-    }
-
-    function splitCsv(text) {
-        if (typeof text !== "string") return [];
-        return text.split(",").map(function(s) { return s.trim(); }).filter(Boolean);
-    }
-
-    function mergeUnique(baseList, extraText) {
-        var out = baseList.slice();
-        splitCsv(extraText).forEach(function(item) {
-            if (out.indexOf(item) === -1) out.push(item);
-        });
-        return out;
-    }
-
-    function buildPayload() {
-        var snapshot = buildStateSnapshot();
-        snapshot.groupIn = mergeUnique(state.groupIn, state.groupExtraIn);
-        snapshot.groupEx = mergeUnique(state.groupEx, state.groupExtraEx);
-        return snapshot;
-    }
-
-    function toggleListValue(targetList, otherList, value) {
-        var idx = targetList.indexOf(value);
-        if (idx >= 0) {
-            targetList.splice(idx, 1);
-        } else {
-            targetList.push(value);
-            var otherIdx = otherList.indexOf(value);
-            if (otherIdx >= 0) otherList.splice(otherIdx, 1);
-        }
-    }
-
-    function toggleNoteValue(targetList, otherList, note) {
-        var idx = targetList.findIndex(function(item) { return item.uuid === note.uuid; });
-        if (idx >= 0) {
-            targetList.splice(idx, 1);
-        } else {
-            targetList.push({ uuid: note.uuid, name: note.name });
-            var otherIdx = otherList.findIndex(function(item) { return item.uuid === note.uuid; });
-            if (otherIdx >= 0) otherList.splice(otherIdx, 1);
-        }
-    }
-
-    function renderActiveSummary() {
-        var payload = buildPayload();
-        var entries = [];
-
-        payload.groupIn.forEach(function(val) {
-            entries.push({ label: "group: " + val, isExclude: false, remove: function() {
-                state.groupIn = state.groupIn.filter(function(x) { return x !== val; });
-                state.groupExtraIn = splitCsv(state.groupExtraIn).filter(function(x) { return x !== val; }).join(", ");
-                elGroupExtraIn.value = state.groupExtraIn;
-                renderGroups();
-                schedulePreview();
-            }});
-        });
-        payload.groupEx.forEach(function(val) {
-            entries.push({ label: "^group: " + val, isExclude: true, remove: function() {
-                state.groupEx = state.groupEx.filter(function(x) { return x !== val; });
-                state.groupExtraEx = splitCsv(state.groupExtraEx).filter(function(x) { return x !== val; }).join(", ");
-                elGroupExtraExc.value = state.groupExtraEx;
-                renderGroups();
-                schedulePreview();
-            }});
-        });
-        payload.tagIn.forEach(function(val) {
-            entries.push({ label: "#" + val, isExclude: false, remove: function() {
-                state.tagIn = state.tagIn.filter(function(x) { return x !== val; });
-                renderTagSection();
-                schedulePreview();
-            }});
-        });
-        payload.tagEx.forEach(function(val) {
-            entries.push({ label: "^#" + val, isExclude: true, remove: function() {
-                state.tagEx = state.tagEx.filter(function(x) { return x !== val; });
-                renderTagSection();
-                schedulePreview();
-            }});
-        });
-        payload.noteIn.forEach(function(note) {
-            entries.push({ label: "@" + note.name, isExclude: false, remove: function() {
-                state.noteIn = state.noteIn.filter(function(x) { return x.uuid !== note.uuid; });
-                renderNoteSection();
-                schedulePreview();
-            }});
-        });
-        payload.noteEx.forEach(function(note) {
-            entries.push({ label: "^@" + note.name, isExclude: true, remove: function() {
-                state.noteEx = state.noteEx.filter(function(x) { return x.uuid !== note.uuid; });
-                renderNoteSection();
-                schedulePreview();
-            }});
-        });
-        if (state.searchTxt && state.searchTxt.trim()) {
-            entries.push({ label: "text: " + state.searchTxt.trim(), isExclude: false, remove: function() {
-                state.searchTxt = "";
-                elKeyword.value = "";
-                schedulePreview();
-            }});
-        }
-
-        var count = entries.length;
-        elActiveCount.textContent = count + (count === 1 ? " filter" : " filters");
-        elActiveCount.className = "usg-badge" + (count > 0 ? " is-primary" : "");
-        elStickyMeta.textContent = count === 0 ? "0 active filters" : count + (count === 1 ? " active filter" : " active filters");
-
-        var meta = MODE_META[state.taskOrnote] || MODE_META[""];
-        var groupCount = payload.groupIn.length + payload.groupEx.length;
-        var tagCount = payload.tagIn.length + payload.tagEx.length;
-        elGroupsBadge.textContent = meta.groups
-            ? groupCount + " selected"
-            : "Disabled in " + meta.name;
-        elTagsBadge.textContent = meta.tags
-            ? tagCount + " selected"
-            : "Disabled in " + meta.name;
-        elNotesBadge.textContent = meta.notes
-            ? "1st included note used in URL"
-            : "Disabled in " + meta.name + " URL";
-        if (meta.keyword) {
-            elKeywordBadge.classList.add("usg-hidden");
-            elKeywordBadge.textContent = "";
-        } else {
-            elKeywordBadge.classList.remove("usg-hidden");
-            elKeywordBadge.textContent = "Disabled in " + meta.name;
-        }
-
-        elActiveChips.innerHTML = "";
-        if (count === 0) {
-            elActiveSummary.classList.add("usg-hidden");
-            return;
-        }
-        elActiveSummary.classList.remove("usg-hidden");
-        entries.forEach(function(entry) {
-            var chip = document.createElement("span");
-            chip.className = "usg-chip " + (entry.isExclude ? "is-exc" : "is-inc");
-            var label = document.createElement("span");
-            label.textContent = entry.label;
-            var btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "usg-chip-remove";
-            btn.textContent = "x";
-            btn.setAttribute("aria-label", "Remove " + entry.label);
-            btn.addEventListener("click", entry.remove);
-            chip.appendChild(label);
-            chip.appendChild(btn);
-            elActiveChips.appendChild(chip);
-        });
-    }
-
-    function renderModeState(autoCollapse) {
-        var meta = MODE_META[state.taskOrnote] || MODE_META[""];
-        elModeBadge.textContent = meta.label;
-        Array.prototype.forEach.call(elModeTabs.querySelectorAll(".usg-mode-btn"), function(btn) {
-            var active = btn.getAttribute("data-mode") === state.taskOrnote;
-            btn.classList.toggle("is-active", active);
-            btn.setAttribute("aria-selected", active ? "true" : "false");
-        });
-
-        var sectionConfigs = [
-            { card: elGroupsCard, supported: meta.groups },
-            { card: elTagsCard, supported: meta.tags },
-            { card: elNotesCard, supported: meta.notes },
-            { card: elKeywordCard, supported: meta.keyword }
-        ];
-
-        if (autoCollapse || !collapsedSections) {
-            collapsedSections = collapsedSections || {};
-            sectionConfigs.forEach(function(item) {
-                collapsedSections[item.card.id] = !item.supported;
-            });
-        }
-
-        sectionConfigs.forEach(function(item) {
-            var isCollapsed = Boolean(collapsedSections && collapsedSections[item.card.id]);
-            setCardCollapsed(item.card, isCollapsed);
-        });
-
-        syncDisabledControls();
-        renderActiveSummary();
-    }
-
-    function renderGroups() {
-        elGroupCats.innerHTML = "";
-        var categories = [];
-        var byCat = {};
-        BOOT.groupOptions.forEach(function(opt) {
-            var cat = opt.category || "Other";
-            if (!byCat[cat]) {
-                byCat[cat] = [];
-                categories.push(cat);
-            }
-            byCat[cat].push(opt);
-        });
-
-        categories.forEach(function(cat) {
-            var wrap = document.createElement("div");
-            wrap.className = "usg-group-cat";
-            var heading = document.createElement("div");
-            heading.className = "usg-group-cat-title";
-            heading.textContent = cat;
-            wrap.appendChild(heading);
-
-            var grid = document.createElement("div");
-            grid.className = "usg-group-grid";
-
-            byCat[cat].forEach(function(opt) {
-                var isInc = state.groupIn.indexOf(opt.value) >= 0;
-                var isExc = state.groupEx.indexOf(opt.value) >= 0;
-
-                var pill = document.createElement("div");
-                pill.className = "usg-group-pill" + (isInc ? " is-inc" : isExc ? " is-exc" : "");
-
-                var nameEl = document.createElement("span");
-                nameEl.className = "usg-group-name";
-                var colonIdx = opt.label.indexOf(": ");
-                nameEl.textContent = colonIdx >= 0 ? opt.label.slice(colonIdx + 2) : opt.label;
-                pill.appendChild(nameEl);
-
-                var incBtn = document.createElement("button");
-                incBtn.type = "button";
-                incBtn.className = "usg-mini-toggle" + (isInc ? " is-inc-active" : "");
-                incBtn.textContent = "+";
-                incBtn.title = "Include " + opt.value;
-                incBtn.setAttribute("aria-pressed", isInc ? "true" : "false");
-                incBtn.addEventListener("click", function() {
-                    toggleListValue(state.groupIn, state.groupEx, opt.value);
-                    renderGroups();
-                    schedulePreview();
-                });
-
-                var excBtn = document.createElement("button");
-                excBtn.type = "button";
-                excBtn.className = "usg-mini-toggle" + (isExc ? " is-exc-active" : "");
-                excBtn.textContent = "-";
-                excBtn.title = "Exclude " + opt.value;
-                excBtn.setAttribute("aria-pressed", isExc ? "true" : "false");
-                excBtn.addEventListener("click", function() {
-                    toggleListValue(state.groupEx, state.groupIn, opt.value);
-                    renderGroups();
-                    schedulePreview();
-                });
-
-                pill.appendChild(incBtn);
-                pill.appendChild(excBtn);
-                grid.appendChild(pill);
-            });
-
-            wrap.appendChild(grid);
-            elGroupCats.appendChild(wrap);
-        });
-        syncDisabledControls();
-        renderActiveSummary();
-    }
-
-    function renderChips(container, items, isExclude, getLabel, onRemove) {
-        container.innerHTML = "";
-        if (items.length === 0) {
-            var empty = document.createElement("span");
-            empty.className = "usg-url-placeholder";
-            empty.textContent = "None";
-            container.appendChild(empty);
-            return;
-        }
-        items.forEach(function(item) {
-            var chip = document.createElement("span");
-            chip.className = "usg-chip " + (isExclude ? "is-exc" : "is-inc");
-            var label = document.createElement("span");
-            label.textContent = getLabel(item);
-            var btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "usg-chip-remove";
-            btn.textContent = "x";
-            btn.setAttribute("aria-label", "Remove " + getLabel(item));
-            btn.addEventListener("click", function() {
-                onRemove(item);
-            });
-            chip.appendChild(label);
-            chip.appendChild(btn);
-            container.appendChild(chip);
-        });
-    }
-
-    function renderTagSection() {
-        var filterText = elTagSearch.value.trim().toLowerCase();
-        elTagPicker.innerHTML = "";
-
-        var matches = BOOT.tags.filter(function(tag) {
-            return !filterText || tag.text.toLowerCase().indexOf(filterText) >= 0;
-        }).slice(0, 40);
-
-        if (matches.length === 0) {
-            var emptyRow = document.createElement("div");
-            emptyRow.className = "usg-picker-row";
-            emptyRow.textContent = BOOT.tags.length === 0
-                ? "Type a tag above and press Enter (or + Inc / - Exc)."
-                : "No matching tags. Press Enter or click + Inc / - Exc to add custom/nested tag.";
-            elTagPicker.appendChild(emptyRow);
-        } else {
-            matches.forEach(function(tag) {
-                var row = document.createElement("div");
-                row.className = "usg-picker-row";
-
-                var label = document.createElement("span");
-                label.className = "usg-picker-label";
-                if (tag.color) {
-                    var dot = document.createElement("span");
-                    dot.className = "usg-color-dot";
-                    dot.style.backgroundColor = "#" + tag.color;
-                    label.appendChild(dot);
-                }
-                var textSpan = document.createElement("span");
-                textSpan.textContent = tag.text + (tag.noteCount ? " (" + tag.noteCount + ")" : "");
-                label.appendChild(textSpan);
-
-                var acts = document.createElement("span");
-                acts.className = "usg-picker-actions";
-
-                var incBtn = document.createElement("button");
-                incBtn.type = "button";
-                incBtn.className = "usg-btn usg-btn-sm";
-                incBtn.textContent = state.tagIn.indexOf(tag.text) >= 0 ? "Included" : "+ Inc";
-                incBtn.addEventListener("click", function() {
-                    toggleListValue(state.tagIn, state.tagEx, tag.text);
-                    renderTagSection();
-                    schedulePreview();
-                });
-
-                var excBtn = document.createElement("button");
-                excBtn.type = "button";
-                excBtn.className = "usg-btn usg-btn-sm";
-                excBtn.textContent = state.tagEx.indexOf(tag.text) >= 0 ? "Excluded" : "- Exc";
-                excBtn.addEventListener("click", function() {
-                    toggleListValue(state.tagEx, state.tagIn, tag.text);
-                    renderTagSection();
-                    schedulePreview();
-                });
-
-                acts.appendChild(incBtn);
-                acts.appendChild(excBtn);
-                row.appendChild(label);
-                row.appendChild(acts);
-                elTagPicker.appendChild(row);
-            });
-        }
-
-        renderChips(elTagInChips, state.tagIn, false, function(t) { return t; }, function(t) {
-            state.tagIn = state.tagIn.filter(function(item) { return item !== t; });
-            renderTagSection();
-            schedulePreview();
-        });
-        renderChips(elTagExcChips, state.tagEx, true, function(t) { return "^" + t; }, function(t) {
-            state.tagEx = state.tagEx.filter(function(item) { return item !== t; });
-            renderTagSection();
-            schedulePreview();
-        });
-        syncDisabledControls();
-        renderActiveSummary();
-    }
-
-    function renderNoteSection() {
-        var filterText = elNoteSearch.value.trim().toLowerCase();
-        elNotePicker.innerHTML = "";
-
-        var matches = BOOT.notes.filter(function(note) {
-            return !filterText || note.name.toLowerCase().indexOf(filterText) >= 0;
-        }).slice(0, 40);
-
-        if (matches.length === 0) {
-            var emptyRow = document.createElement("div");
-            emptyRow.className = "usg-picker-row";
-            emptyRow.textContent = BOOT.notes.length === 0
-                ? "No notes loaded."
-                : "No notes match that search.";
-            elNotePicker.appendChild(emptyRow);
-        } else {
-            matches.forEach(function(note) {
-                var row = document.createElement("div");
-                row.className = "usg-picker-row";
-
-                var label = document.createElement("span");
-                label.className = "usg-picker-label";
-                label.textContent = note.name;
-                label.title = note.name;
-
-                var acts = document.createElement("span");
-                acts.className = "usg-picker-actions";
-
-                var incActive = state.noteIn.some(function(item) { return item.uuid === note.uuid; });
-                var excActive = state.noteEx.some(function(item) { return item.uuid === note.uuid; });
-
-                var incBtn = document.createElement("button");
-                incBtn.type = "button";
-                incBtn.className = "usg-btn usg-btn-sm";
-                incBtn.textContent = incActive ? "Included" : "+ Inc";
-                incBtn.addEventListener("click", function() {
-                    toggleNoteValue(state.noteIn, state.noteEx, note);
-                    renderNoteSection();
-                    schedulePreview();
-                });
-
-                var excBtn = document.createElement("button");
-                excBtn.type = "button";
-                excBtn.className = "usg-btn usg-btn-sm";
-                excBtn.textContent = excActive ? "Excluded" : "- Exc";
-                excBtn.addEventListener("click", function() {
-                    toggleNoteValue(state.noteEx, state.noteIn, note);
-                    renderNoteSection();
-                    schedulePreview();
-                });
-
-                acts.appendChild(incBtn);
-                acts.appendChild(excBtn);
-                row.appendChild(label);
-                row.appendChild(acts);
-                elNotePicker.appendChild(row);
-            });
-        }
-
-        renderChips(elNoteInChips, state.noteIn, false, function(n) { return n.name; }, function(n) {
-            state.noteIn = state.noteIn.filter(function(item) { return item.uuid !== n.uuid; });
-            renderNoteSection();
-            schedulePreview();
-        });
-        renderChips(elNoteExcChips, state.noteEx, true, function(n) { return "^" + n.name; }, function(n) {
-            state.noteEx = state.noteEx.filter(function(item) { return item.uuid !== n.uuid; });
-            renderNoteSection();
-            schedulePreview();
-        });
-        syncDisabledControls();
-        renderActiveSummary();
-    }
-
-    function renderPreview() {
-        elUrlBox.innerHTML = "";
-        var canOpenUrl = Boolean(preview.hasFilters && preview.hasModeMatch && preview.baseUrl);
-        elUrlBox.classList.toggle("is-ready", canOpenUrl);
-
-        if (canOpenUrl) {
-            var link = document.createElement("a");
-            link.id = "usg-generated-link";
-            link.className = "usg-url-link";
-            link.href = preview.baseUrl;
-            link.textContent = preview.baseUrl;
-            link.addEventListener("click", function(event) {
-                event.preventDefault();
-                handleNavigate();
-            });
-            elUrlBox.appendChild(link);
-        } else {
-            var placeholder = document.createElement("span");
-            placeholder.className = "usg-url-placeholder";
-            placeholder.textContent = !preview.hasFilters
-                ? "Select at least one filter to generate a link."
-                : "No selected filter applies to the current Search In mode.";
-            elUrlBox.appendChild(placeholder);
-        }
-
-        elQueryBox.innerHTML = "";
-        if (preview.baseSearch) {
-            elQueryBox.textContent = preview.baseSearch;
-        } else {
-            var qEmpty = document.createElement("span");
-            qEmpty.className = "usg-url-placeholder";
-            qEmpty.textContent = "No query terms yet.";
-            elQueryBox.appendChild(qEmpty);
-        }
-
-        var warnings = [];
-        if (preview.hasFilters && !preview.hasModeMatch) {
-            warnings.push("Selected filters are not supported in this Search In mode.");
-        }
-        if (preview.skippedFilters && preview.skippedFilters.length > 0) {
-            warnings.push("Skipped in URL: " + preview.skippedFilters.join(", "));
-        }
-        if (preview.unknownGroups && preview.unknownGroups.length > 0) {
-            elUnknownGroupsWarn.classList.remove("usg-hidden");
-            elUnknownGroupsWarn.textContent = "Unrecognized groups: " + preview.unknownGroups.join(", ");
-        } else {
-            elUnknownGroupsWarn.classList.add("usg-hidden");
-            elUnknownGroupsWarn.textContent = "";
-        }
-
-        if (warnings.length > 0) {
-            elWarningBox.classList.remove("usg-hidden");
-            elWarningBox.textContent = warnings.join(" | ");
-        } else {
-            elWarningBox.classList.add("usg-hidden");
-            elWarningBox.textContent = "";
-        }
-
-        var canSaveReport = Boolean(preview.hasFilters && preview.hasModeMatch);
-        elPreviewStateText.textContent = canOpenUrl ? "Link Ready" : preview.hasFilters ? "Mode Mismatch" : "Waiting";
-        elPreviewState.className = "usg-badge" + (canOpenUrl ? " is-primary" : preview.hasFilters ? " is-warn" : "");
-
-        elOpenBtn.disabled = !canOpenUrl;
-        elCopyUrlBtn.disabled = !canOpenUrl;
-        elCopyQueryBtn.disabled = !preview.baseSearch;
-        elSaveNoteBtn.disabled = !canSaveReport;
-        elInsertBtn.disabled = !(canSaveReport && BOOT.canInsertInNote);
-        elStickyOpenBtn.disabled = !canOpenUrl;
-        elStickyCopyBtn.disabled = !canOpenUrl;
-        if (!BOOT.canInsertInNote) {
-            elInsertBtn.title = "Open from a note selection to insert in-place, or use Save to New Note.";
-        }
-        updateHeight();
-    }
-
-    function refreshPreview() {
-        var seq = ++previewSeq;
-        callPlugin("preview", buildPayload()).then(function(res) {
-            if (seq !== previewSeq || !res) return;
-            preview = res;
-            renderPreview();
-        }).catch(function(err) {
-            if (seq !== previewSeq) return;
-            showStatus(err && err.message ? err.message : String(err), "error");
-        });
-    }
-
-    function schedulePreview() {
-        renderActiveSummary();
-        persistStateLocally();
-        showStatus("", "");
-        clearTimeout(previewTimer);
-        previewTimer = setTimeout(refreshPreview, 50);
-    }
-
-    function handleNavigate() {
-        if (!preview.baseUrl) return;
-        showStatus("Opening link in Amplenote...", "");
-        callPlugin("navigate", { url: preview.baseUrl }).then(function() {
-            showStatus("Navigated to search view.", "success");
-        }).catch(function(err) {
-            showStatus(err && err.message ? err.message : String(err), "error");
-        });
-    }
-
-    function flashButtonText(buttonEl, tempText) {
-        var span = buttonEl ? buttonEl.querySelector("span") : null;
-        if (!span) return;
-        var orig = span.textContent;
-        span.textContent = tempText;
-        setTimeout(function() {
-            span.textContent = orig;
-        }, 1400);
-    }
-
-    function copyText(text, label, buttonEl) {
-        if (!text) return;
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-            navigator.clipboard.writeText(text).then(function() {
-                showStatus(label + " copied to clipboard.", "success");
-                flashButtonText(buttonEl, "Copied!");
-            }).catch(function() {
-                showStatus("Clipboard permission denied.", "error");
-            });
-            return;
-        }
-        showStatus("Clipboard API unavailable in this environment.", "error");
-    }
-
-    function addTagsFromInput(isExclude) {
-        var tokens = splitCsv(elTagSearch.value);
-        if (tokens.length === 0) return;
-        tokens.forEach(function(tag) {
-            if (isExclude) {
-                toggleListValue(state.tagEx, state.tagIn, tag);
-            } else {
-                toggleListValue(state.tagIn, state.tagEx, tag);
-            }
-        });
-        elTagSearch.value = "";
-        renderTagSection();
-        schedulePreview();
-    }
-
-    elThemeBtn.addEventListener("click", function() {
-        applyThemeByIndex(themeIndex + 1, true);
-        var theme = (BOOT.themes || [])[themeIndex];
-        if (theme) {
-            showStatus("Theme switched to " + theme.label + ".", "");
-        }
-    });
-
-    elCollapseAllBtn.addEventListener("click", function() {
-        setAllSectionsCollapsed(true);
-    });
-
-    elExpandAllBtn.addEventListener("click", function() {
-        setAllSectionsCollapsed(false);
-    });
-
-    Array.prototype.forEach.call(document.querySelectorAll(".usg-preset-btn"), function(btn) {
-        btn.addEventListener("click", function() {
-            var preset = PRESETS[btn.getAttribute("data-preset")];
-            if (!preset) return;
-            state.taskOrnote = preset.taskOrnote;
-            state.groupIn = preset.groupIn.slice();
-            state.groupEx = [];
-            state.groupExtraIn = "";
-            state.groupExtraEx = "";
-            elGroupExtraIn.value = "";
-            elGroupExtraExc.value = "";
-            renderModeState(true);
-            renderGroups();
-            persistStateLocally();
-            refreshPreview();
-            showStatus(preset.label, "success");
-        });
-    });
-
-    Array.prototype.forEach.call(document.querySelectorAll(".usg-collapse-btn"), function(btn) {
-        btn.addEventListener("click", function() {
-            var targetId = btn.getAttribute("data-collapse-target");
-            var card = targetId ? document.getElementById(targetId) : null;
-            if (!card) return;
-            var collapsed = card.classList.toggle("is-collapsed");
-            btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-            collapsedSections = collapsedSections || {};
-            if (card.id) collapsedSections[card.id] = collapsed;
-            persistStateLocally();
-            callPlugin("saveUiState", buildStateSnapshot()).catch(function() {});
-            updateHeight();
-        });
-    });
-
-    Array.prototype.forEach.call(elModeTabs.querySelectorAll(".usg-mode-btn"), function(btn) {
-        btn.addEventListener("click", function() {
-            state.taskOrnote = btn.getAttribute("data-mode") || "";
-            renderModeState(true);
-            schedulePreview();
-        });
-    });
-
-    elGroupExtraIn.addEventListener("input", function() {
-        state.groupExtraIn = elGroupExtraIn.value;
-        schedulePreview();
-    });
-    elGroupExtraExc.addEventListener("input", function() {
-        state.groupExtraEx = elGroupExtraExc.value;
-        schedulePreview();
-    });
-
-    document.getElementById("usg-tag-add-inc").addEventListener("click", function() {
-        addTagsFromInput(false);
-    });
-    document.getElementById("usg-tag-add-exc").addEventListener("click", function() {
-        addTagsFromInput(true);
-    });
-
-    elTagSearch.addEventListener("input", renderTagSection);
-    elTagSearch.addEventListener("keydown", function(event) {
-        if (event.key === "Enter") {
-            event.preventDefault();
-            addTagsFromInput(false);
-        }
-    });
-    elNoteSearch.addEventListener("input", renderNoteSection);
-
-    elExcludeSubtags.addEventListener("change", function() {
-        state.excludeSubtags = elExcludeSubtags.checked;
-        schedulePreview();
-    });
-    elKeyword.addEventListener("input", function() {
-        state.searchTxt = elKeyword.value;
-        schedulePreview();
-    });
-    elExactMatch.addEventListener("change", function() {
-        state.exactMatch = elExactMatch.checked;
-        schedulePreview();
-    });
-
-    Array.prototype.forEach.call(document.getElementById("usg-op-chips").querySelectorAll(".usg-op-btn"), function(btn) {
-        btn.addEventListener("click", function() {
-            var token = btn.getAttribute("data-insert") || "";
-            elKeyword.value = (elKeyword.value || "") + token;
-            state.searchTxt = elKeyword.value;
-            elKeyword.focus();
-            schedulePreview();
-        });
-    });
-
-    elOpenBtn.addEventListener("click", handleNavigate);
-    elStickyOpenBtn.addEventListener("click", handleNavigate);
-    elCopyUrlBtn.addEventListener("click", function() { copyText(preview.baseUrl, "URL", elCopyUrlBtn); });
-    elStickyCopyBtn.addEventListener("click", function() { copyText(preview.baseUrl, "URL", elStickyCopyBtn); });
-    elCopyQueryBtn.addEventListener("click", function() { copyText(preview.baseSearch, "Search query", elCopyQueryBtn); });
-
-    elSaveNoteBtn.addEventListener("click", function() {
-        showStatus("Saving report to new note...", "");
-        callPlugin("saveToNewNote", buildPayload()).then(function(res) {
-            showStatus((res && res.message) || "Saved to URL-Search Report.", "success");
-        }).catch(function(err) {
-            showStatus(err && err.message ? err.message : String(err), "error");
-        });
-    });
-
-    elInsertBtn.addEventListener("click", function() {
-        showStatus("Inserting report into note...", "");
-        callPlugin("insertReport", buildPayload()).then(function(res) {
-            showStatus((res && res.message) || "Inserted report into note.", "success");
-        }).catch(function(err) {
-            showStatus(err && err.message ? err.message : String(err), "error");
-        });
-    });
-
-    elResetBtn.addEventListener("click", function() {
-        state = {
-            taskOrnote: "",
-            groupIn: [],
-            groupEx: [],
-            groupExtraIn: "",
-            groupExtraEx: "",
-            tagIn: [],
-            tagEx: [],
-            noteIn: [],
-            noteEx: [],
-            searchTxt: "",
-            exactMatch: false,
-            excludeSubtags: false
-        };
-        elGroupExtraIn.value = "";
-        elGroupExtraExc.value = "";
-        elTagSearch.value = "";
-        elNoteSearch.value = "";
-        elKeyword.value = "";
-        elExactMatch.checked = false;
-        elExcludeSubtags.checked = false;
-        collapsedSections = null;
-        try {
-            if (window.localStorage) {
-                window.localStorage.removeItem(STATE_STORAGE_KEY);
-            }
-        } catch (_err) {
-            /* ignore storage restrictions */
-        }
-        callPlugin("resetState", {}).catch(function() {});
-        renderModeState(true);
-        renderGroups();
-        renderTagSection();
-        renderNoteSection();
-        refreshPreview();
-        showStatus("Filters reset.", "");
-    });
-
-    if (elExpandBtn) {
-        elExpandBtn.addEventListener("click", function() {
-            persistStateLocally();
-            callPlugin("saveUiState", buildStateSnapshot()).then(function() {
-                return callPlugin("openFullScreen", {});
-            }).catch(function(err) {
-                showStatus(err && err.message ? err.message : String(err), "error");
-            });
-        });
-    }
-
-    document.addEventListener("keydown", function(event) {
-        if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-            if (preview.hasFilters && preview.hasModeMatch && preview.baseUrl) {
-                event.preventDefault();
-                handleNavigate();
-            }
-        } else if (event.key === "Escape") {
-            showStatus("", "");
-        }
-    });
-
-    initTheme();
-    initSavedState();
-    renderModeState(false);
-    renderGroups();
-    renderTagSection();
-    renderNoteSection();
-    renderPreview();
-    if (!BOOT.initialPreview && (
-        state.groupIn.length || state.groupEx.length || state.groupExtraIn || state.groupExtraEx ||
-        state.tagIn.length || state.tagEx.length || state.noteIn.length || state.noteEx.length ||
-        (state.searchTxt && state.searchTxt.trim())
-    )) {
-        refreshPreview();
-    }
-    if (typeof ResizeObserver === "function") {
-        new ResizeObserver(updateHeight).observe(document.body);
-    }
-})();
+${buildEmbedScriptBody(bootstrap, scriptConfig)}
 </script>
 </body>
 </html>`;
@@ -3352,22 +4223,54 @@ function renderSearchGuiHtml(options = {}) {
 
 // anp-04-url-search-gui/url-search-gui.js
 var lastGuiState = null;
-var hasRenderedEmbed = false;
+var lastHistory = [];
+function trimHostHistory(list) {
+  const limit = HISTORY_CONFIG.max;
+  if (list.length <= limit) return list;
+  const pinned = list.filter((item) => item && item.pinned);
+  const unpinned = list.filter((item) => !item || !item.pinned);
+  const keepUnpinned = unpinned.slice(0, Math.max(0, limit - pinned.length));
+  const keep = /* @__PURE__ */ new Set([...pinned, ...keepUnpinned]);
+  return list.filter((item) => keep.has(item));
+}
+function recordHistory(baseUrl, baseSearch, taskOrnote) {
+  if (!baseUrl) return;
+  const query = baseSearch || "";
+  const existing = lastHistory.find(
+    (item) => item.url === baseUrl && (item.baseSearch || "") === query
+  );
+  const entry = {
+    url: baseUrl,
+    baseSearch: query,
+    taskOrnote: taskOrnote || "",
+    at: (/* @__PURE__ */ new Date()).toISOString(),
+    pinned: Boolean(existing?.pinned)
+  };
+  const deduped = lastHistory.filter(
+    (item) => !(item.url === entry.url && (item.baseSearch || "") === entry.baseSearch)
+  );
+  lastHistory = trimHostHistory([entry, ...deduped]);
+}
+function sanitizeHistoryPayload(raw) {
+  if (!Array.isArray(raw)) return [];
+  return normalizeHistory(raw, HISTORY_CONFIG.max, HISTORY_CONFIG.maxPinned);
+}
 function buildGuiStateSnapshot(payload = {}) {
+  const source = payload._state && typeof payload._state === "object" ? payload._state : payload;
   return {
-    taskOrnote: typeof payload.taskOrnote === "string" ? payload.taskOrnote : "",
-    groupIn: Array.isArray(payload.groupIn) ? payload.groupIn.slice() : [],
-    groupEx: Array.isArray(payload.groupEx) ? payload.groupEx.slice() : [],
-    groupExtraIn: typeof payload.groupExtraIn === "string" ? payload.groupExtraIn : "",
-    groupExtraEx: typeof payload.groupExtraEx === "string" ? payload.groupExtraEx : "",
-    tagIn: Array.isArray(payload.tagIn) ? payload.tagIn.slice() : [],
-    tagEx: Array.isArray(payload.tagEx) ? payload.tagEx.slice() : [],
-    noteIn: Array.isArray(payload.noteIn) ? payload.noteIn.slice() : [],
-    noteEx: Array.isArray(payload.noteEx) ? payload.noteEx.slice() : [],
-    searchTxt: typeof payload.searchTxt === "string" ? payload.searchTxt : "",
-    exactMatch: Boolean(payload.exactMatch),
-    excludeSubtags: Boolean(payload.excludeSubtags),
-    collapsedSections: payload.collapsedSections && typeof payload.collapsedSections === "object" ? { ...payload.collapsedSections } : lastGuiState?.collapsedSections ? { ...lastGuiState.collapsedSections } : null
+    taskOrnote: typeof source.taskOrnote === "string" ? source.taskOrnote : "",
+    groupIn: Array.isArray(source.groupIn) ? source.groupIn.slice() : [],
+    groupEx: Array.isArray(source.groupEx) ? source.groupEx.slice() : [],
+    groupExtraIn: typeof source.groupExtraIn === "string" ? source.groupExtraIn : "",
+    groupExtraEx: typeof source.groupExtraEx === "string" ? source.groupExtraEx : "",
+    tagIn: Array.isArray(source.tagIn) ? source.tagIn.slice() : [],
+    tagEx: Array.isArray(source.tagEx) ? source.tagEx.slice() : [],
+    noteIn: Array.isArray(source.noteIn) ? source.noteIn.slice() : [],
+    noteEx: Array.isArray(source.noteEx) ? source.noteEx.slice() : [],
+    searchTxt: typeof source.searchTxt === "string" ? source.searchTxt : "",
+    exactMatch: Boolean(source.exactMatch),
+    excludeSubtags: Boolean(source.excludeSubtags),
+    collapsedSections: source.collapsedSections && typeof source.collapsedSections === "object" ? { ...source.collapsedSections } : lastGuiState?.collapsedSections ? { ...lastGuiState.collapsedSections } : null
   };
 }
 function buildGuiPreview(payload) {
@@ -3442,20 +4345,19 @@ var USG = {
     }
   },
   async renderEmbed(app, ...args) {
-    if (!hasRenderedEmbed) {
+    if (!lastGuiState) {
       setEmbedLoadingHTML(
         app,
         '<div style="padding:14px;font-family:sans-serif;">Loading URL-Search GUI...</div>'
       );
     }
+    const fallbackTarget = args?.[0]?.view === "fullscreen" ? "section" : "peekViewer";
+    const renderTarget = app?.context?.renderEmbedTarget || fallbackTarget;
     const [[notes], tags, styleProperties] = await Promise.all([
       fetchNoteHandles(app),
       fetchTagList(app),
       getEmbedStyleProperties(app)
     ]);
-    hasRenderedEmbed = true;
-    const fallbackTarget = args?.[0]?.view === "fullscreen" ? "section" : "peekViewer";
-    const renderTarget = app?.context?.renderEmbedTarget || fallbackTarget;
     const canInsertInNote = typeof app?.context?.replaceSelection === "function";
     const initialPreview = lastGuiState ? buildGuiPreview(lastGuiState).preview : null;
     return renderSearchGuiHtml({
@@ -3465,7 +4367,8 @@ var USG = {
       tags,
       canInsertInNote,
       initialState: lastGuiState,
-      initialPreview
+      initialPreview,
+      initialHistory: lastHistory
     });
   },
   async onEmbedCall(app, action, payload) {
@@ -3483,11 +4386,21 @@ var USG = {
     }
     if (action === "resetState") {
       lastGuiState = null;
+      lastHistory = [];
       return { ok: true };
     }
     if (action === "navigate") {
       await navigateToSearchUrl(app, payload?.url);
+      recordHistory(payload?.url, payload?.baseSearch, payload?.taskOrnote);
       return { ok: true };
+    }
+    if (action === "recordHistory") {
+      recordHistory(payload?.url, payload?.baseSearch, payload?.taskOrnote);
+      return { ok: true, history: lastHistory };
+    }
+    if (action === "saveHistory") {
+      lastHistory = sanitizeHistoryPayload(payload);
+      return { ok: true, history: lastHistory };
     }
     if (action === "saveToNewNote" || action === "insertReport") {
       const { parsed, preview } = buildGuiPreview(payload);
@@ -3497,6 +4410,7 @@ var USG = {
       const resultText = buildReportSummary(parsed, baseSearch, baseUrl, /* @__PURE__ */ new Date());
       const actionMode = action === "saveToNewNote" ? "new_note" : "";
       await executeSearchAction(app, actionMode, baseUrl, resultText);
+      recordHistory(baseUrl, baseSearch, parsed.taskOrnote);
       return {
         ok: true,
         message: action === "saveToNewNote" ? "Saved to URL-Search Report." : "Inserted report into note."
