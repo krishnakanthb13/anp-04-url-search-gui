@@ -1,4 +1,35 @@
 # Security Audit — anp-04-url-search-gui
+**Date**: 2026-12-04 (Re-verified after Jots mode, exact-match/subtag modifiers, and mode-aware URL scoping)
+**Auditor**: Agent
+
+## Summary
+| Severity  | Count |
+|-----------|-------|
+| 🔴 Critical | 0 |
+| 🟡 Warning  | 0 |
+| 🟢 Passed   | 8 |
+
+## Findings
+
+### 🔴 Critical
+- None found.
+
+### 🟡 Warning
+- None remaining.
+
+### 🟢 Passed
+- **Safe Markdown formatting of search query**: `buildReportSummary` in [lib/builders/reportBuilder.js](lib/builders/reportBuilder.js#L63-L76) formats `baseSearch` inside backtick-sanitized inline code (`` `...` ``) instead of `<...>`. Pattern scan confirmed `0` `<${` matches across source and bundle.
+- **No hardcoded secrets or credentials**: Scanned all source and bundle files (`url-search-gui.js`, `lib/`, `build/url-search-gui.compiled.js`); no secrets or credentials present.
+- **No dynamic code execution**: No `eval()` or `new Function()` usage found anywhere in plugin source or bundle.
+- **No DOM/HTML injection sinks**: No `innerHTML`, `outerHTML`, `document.write`, `insertAdjacentHTML`, or `<script>` tags found in plugin source or bundle.
+- **Pinned HTTPS navigation & encoded URL parameters**: `app.navigate(baseUrl)` in [lib/amplenoteApi.js](lib/amplenoteApi.js#L98-L101) only receives URLs built from hardcoded `https://www.amplenote.com/notes` prefixes in [lib/constants.js](lib/constants.js#L73-L78), scoped by `MODE_SUPPORTED_PARAMS`, with all user values URI-encoded via `encodeURIComponent()` in [lib/builders/urlBuilder.js](lib/builders/urlBuilder.js).
+- **No network or browser storage side effects**: No `fetch()`, `XMLHttpRequest`, or `localStorage` calls anywhere in the plugin.
+- **Zero runtime npm dependencies in bundle**: All imports in `anp-04-url-search-gui` are local relative modules; re-bundled cleanly via `node esbuild.js 04`.
+- **Workspace dependency audit clean**: `npm audit` at the repository root reported `found 0 vulnerabilities`.
+
+---
+
+## Previous Audit (2026-12-04 — Re-verified after warning fix)
 **Date**: 2026-12-04 (Re-verified after warning fix)
 **Auditor**: Agent
 

@@ -1,6 +1,6 @@
 # URL-Search GUI Plugin
 
-Build, preview, save, or directly open filtered Amplenote search URLs and in-app search queries through a guided prompt UI—without memorizing query parameters or URL-encoding syntax.
+Build, preview, save, or directly open filtered Amplenote search URLs and in-app search queries across **Notes**, **Jots**, **Tasks**, and **Calendar** through a guided prompt UI—without memorizing query parameters or URL-encoding syntax.
 
 ---
 
@@ -21,15 +21,27 @@ Invoke `{URL-Search GUI: Hack}` inside any Amplenote note to open the search fil
 
 | Field | Type | Applies To | Notes |
 | :--- | :--- | :--- | :--- |
-| **Groups to Include / Exclude** | `string` (comma-separated) | Notes | Supports Amplenote group tokens such as `archived`, `deleted`, `vault`, `plugin`, `untagged`, `created`, `public`, `shared`, `shareReceived`, `notCreated`, `shareSent`, `thisWeek`, `today`, `taskLists`, `saving`, `stale`, `indexing`. |
-| **Tags to Include / Exclude** | `tags` (`limit: 10`) | Notes, Tasks | Multi-tag inclusion and exclusion (`^tag`). |
-| **Note to Include / Exclude** | `note` | Calendar, Tasks | Populated from `app.filterNotes()`; filters by referenced note UUID in URLs and note name in search queries. |
-| **Enter keyword** | `string` | All | Partial or full search text (`query=` parameter). |
-| **Search in** | `select` | All | Targets **Notes** (`""` → `/notes?`), **Tasks** (`"tasks"` → `/notes/tasks?`), or **Calendar** (`"calendar"` → `/notes/calendar?`). |
+| **Select Group to Include / Exclude** | `select` | Notes | Single-select dropdown covering all 18 Amplenote groups (`Folders: Archived`, `Folders: Deleted`, `Folders: Vault`, `Folders: Active Plugin Notes`, `Tags: Untagged`, `People: Person Notes`, `Shared: ...`, `Date: Today`, `Date: This Week`, `Tasks: Notes Containing Tasks (taskLists)`, `Low-Level: Saving / Stale / Indexing`). |
+| **Additional Groups to Include / Exclude** | `string` (optional, comma-separated) | Notes | Amplenote `select` inputs allow one selection; use these optional fields to combine 2+ groups (e.g. `taskLists, thisWeek`). Values are merged and deduplicated with the dropdown selection. |
+| **Tags to Include / Exclude** | `tags` (`limit: 10`) | Notes, Tasks, Jots | Supports nested tags (`parent/child`) and exclusion (`^tag`). |
+| **Note to Include / Exclude** | `note` | Calendar, Tasks | Populated from `app.filterNotes(undefined, "opened")` (recently opened first); filters by note UUID in URLs and note name in search queries. |
+| **Enter keyword** | `string` | Notes, Tasks, Jots | Supports partial matches, exact quotes (`"word"`), and capitalized boolean operators (`AND`, `OR`, `NOT`) with parentheses. |
+| **Search in** | `select` | All | Targets **Notes** (`""` → `/notes?`), **Jots** (`"jots"` → `/notes/jots?`), **Tasks** (`"tasks"` → `/notes/tasks?`), or **Calendar** (`"calendar"` → `/notes/calendar?`). |
+| **Exact Keyword Match** | `checkbox` | Notes, Tasks, Jots | Wraps plain keywords in double quotes (`"..."`) while leaving already-quoted or `AND`/`OR`/`NOT` expressions intact. |
+| **Exclude Child Subtags** | `checkbox` | Notes, Tasks, Jots | Automatically appends `^tag/` for each included tag (`in: work,^work/`) to isolate parent tags without child subtags. |
+
+### Mode Compatibility
+URL generation automatically scopes parameters to what each Amplenote view supports:
+- **Notes**: `group=`, `tag=`, `query=`
+- **Jots**: `tag=`, `query=`
+- **Tasks**: `tag=`, `references=`, `query=`
+- **Calendar**: `references=` only
+
+If none of your chosen filters apply to the selected mode, the plugin alerts you instead of opening an unfiltered view; if partial filters are omitted for a mode, the report lists them under `Skipped Filters`.
 
 ### Actions
-- **Save to New Note** (`new_note`): Creates a note titled `URL-Search Report` tagged `["url-search-reports"]` and inserts the Markdown summary (including the backtick-wrapped search query, clickable search URL, input selections, and timestamp).
-- **Open URL Directly** (`open`): Navigates directly to the constructed `https://www.amplenote.com/...` URL via `app.navigate()`.
+- **Save to New Note** (`new_note`): Creates a note titled `URL-Search Report` tagged `["url-search-reports"]` and inserts the Markdown summary (backtick-wrapped search query, clickable search URL, included/excluded groups, tags, notes, modifiers, and timestamp).
+- **Open URL Directly** (`open`): Navigates directly to the constructed `https://www.amplenote.com/...` URL via `app.navigate()` and surfaces an error if navigation returns `false`.
 - **Submit (Default)**: Inserts the Markdown report summary at the current cursor/selection via `app.context.replaceSelection()`.
 
 ---
@@ -43,7 +55,7 @@ Zero configuration is required—this plugin reads no `app.settings` keys or env
 ## Development, Build & Testing
 
 - **Bundle**: `node esbuild.js 04` (outputs [build/url-search-gui.compiled.js](build/url-search-gui.compiled.js))
-- **Unit & Integration Tests** (53/53 passing across 7 suites):
+- **Unit & Integration Tests** (62/62 passing across 7 suites):
   - Windows PowerShell: `$env:NODE_OPTIONS="--experimental-vm-modules"; npx jest "anp-04-url-search-gui/test" --verbose`
   - POSIX / bash: `NODE_OPTIONS="--experimental-vm-modules" npx jest "anp-04-url-search-gui/test" --verbose`
 - **Format & Lint**: `npx prettier --check "anp-04-url-search-gui/url-search-gui.js" "anp-04-url-search-gui/lib/**/*.js" "anp-04-url-search-gui/test/*.js"` and `npx eslint "anp-04-url-search-gui/"`
@@ -62,12 +74,12 @@ anp-04-url-search-gui/
 ├── build/
 │   └── url-search-gui.compiled.js# Amplenote-ready IIFE bundle
 ├── lib/
-│   ├── constants.js              # Prompt config, base URLs, report defaults, messages
+│   ├── constants.js              # Prompt config, base URLs, mode maps, report defaults, messages
 │   ├── amplenoteApi.js           # Hardened app.* API wrappers
-│   ├── inputParser.js            # Pure prompt-tuple parsing and filter validation
+│   ├── inputParser.js            # Pure prompt-tuple parsing, keyword/subtag normalization, validation
 │   └── builders/
 │       ├── index.js              # Barrel re-exporting all builders
-│       ├── urlBuilder.js         # Amplenote URL builder with URI encoding
+│       ├── urlBuilder.js         # Mode-aware Amplenote URL builder with URI encoding
 │       ├── queryBuilder.js       # In-app search query string builder
 │       └── reportBuilder.js      # Timestamp formatter and Markdown report builder
 └── test/                         # Jest suites, execution log, and test reports
