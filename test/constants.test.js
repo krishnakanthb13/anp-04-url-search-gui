@@ -76,7 +76,10 @@ describe("constants — Happy Path", () => {
             id: "url-search-gui",
             aspectRatio: 1,
             pluginUrlPrefix: "https://www.amplenote.com/notes/plugins/",
-            allowedUrlPrefix: "https://www.amplenote.com/notes"
+            allowedUrlPrefix: "https://www.amplenote.com/notes",
+            allowedUrlHost: "www.amplenote.com",
+            allowedUrlPathPrefix: "/notes",
+            confirmTimeoutMs: 4000
         });
         expect(MESSAGES.CANCELLED).toBeTruthy();
         expect(MESSAGES.MISSING_FILTER).toBeTruthy();

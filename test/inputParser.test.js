@@ -205,6 +205,49 @@ describe("inputParser — Edge Cases", () => {
         expect(parsed.unknownGroups).toEqual(["bogusGroup"]);
     });
 
+    it("parseSearchInputs throws on an unrecognized shape instead of mis-mapping fields (F2)", () => {
+        // 4-element garbage is neither the 12-input nor the legacy 8+ shape.
+        expect(() => parseSearchInputs(["a", "b", "c"])).toThrow(/Unrecognized prompt result shape/);
+    });
+
+    it("parseSearchInputs keeps the action and rejects boolean mis-mapping for legacy 10-element tuples (F2)", () => {
+        // 9 legacy inputs + action (no booleans): 10 elements.
+        const legacyTen = parseSearchInputs([
+            "archived",
+            "",
+            "work",
+            "",
+            null,
+            null,
+            "plan",
+            "",
+            "open"
+        ]);
+        expect(legacyTen.groupArrayIn).toEqual(["archived"]);
+        expect(legacyTen.exactMatch).toBe(false);
+        expect(legacyTen.excludeSubtags).toBe(false);
+        expect(legacyTen.actionResult).toBe("open");
+    });
+
+    it("parseSearchInputs reads exactMatch/excludeSubtags from booleans in the legacy tail", () => {
+        const legacyWithFlags = parseSearchInputs([
+            "archived",
+            "",
+            "work",
+            "",
+            null,
+            null,
+            "plan",
+            "tasks",
+            true,
+            true,
+            "new_note"
+        ]);
+        expect(legacyWithFlags.exactMatch).toBe(true);
+        expect(legacyWithFlags.excludeSubtags).toBe(true);
+        expect(legacyWithFlags.actionResult).toBe("new_note");
+    });
+
     it("parseSearchInputs supports legacy 9-element and 10-input tuples and partial note handles", () => {
         const legacyNine = parseSearchInputs([
             "",

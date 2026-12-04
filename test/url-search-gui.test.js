@@ -370,6 +370,84 @@ describe("URL-Search GUI — appOption, renderEmbed & onEmbedCall", () => {
         );
     });
 
+    it("prefers the raw `_state` snapshot so Additional-Groups extras are not absorbed (F3)", async () => {
+        const app = createMockApp({ context: { renderEmbedTarget: "peekViewer" } });
+        await plugin.onEmbedCall(app, "resetState", {});
+
+        // The embed sends merged groupIn PLUS the raw _state (with the CSV extra).
+        await plugin.onEmbedCall(app, "preview", {
+            taskOrnote: "",
+            groupIn: ["archived"],
+            groupExtraIn: "archived",
+            _state: {
+                taskOrnote: "",
+                groupIn: [],
+                groupExtraIn: "archived"
+            }
+        });
+
+        const html = await plugin.renderEmbed(app);
+        // The raw snapshot must be embedded: the array stays empty, the extra stays a string.
+        expect(html).toContain('"groupExtraIn":"archived"');
+        expect(html).toContain('"groupIn":[]');
+    });
+
+    it("records generated links in history and returns them from the recordHistory action", async () => {
+        const app = createMockApp({ context: { renderEmbedTarget: "peekViewer" } });
+        await plugin.onEmbedCall(app, "resetState", {});
+
+        const result = await plugin.onEmbedCall(app, "recordHistory", {
+            url: "https://www.amplenote.com/notes?tag=work",
+            baseSearch: "in:work",
+            taskOrnote: "tasks"
+        });
+        expect(result.history).toHaveLength(1);
+        expect(result.history[0].url).toContain("tag=work");
+
+        const html = await plugin.renderEmbed(app);
+        expect(html).toContain("in:work");
+    });
+
+    it("persists embed history (including pins) via saveHistory and re-embeds it", async () => {
+        const app = createMockApp({ context: { renderEmbedTarget: "peekViewer" } });
+        await plugin.onEmbedCall(app, "resetState", {});
+
+        const result = await plugin.onEmbedCall(app, "saveHistory", [
+            { url: "https://www.amplenote.com/notes?tag=work", baseSearch: "in:work", pinned: true },
+            { url: "https://www.amplenote.com/notes?tag=home", baseSearch: "in:home", pinned: false }
+        ]);
+        expect(result.history).toHaveLength(2);
+        expect(result.history[0].pinned).toBe(true);
+
+        const html = await plugin.renderEmbed(app);
+        expect(html).toContain('"pinned":true');
+    });
+
+    it("caps pinned history to maxPinned when saving from the embed", async () => {
+        const app = createMockApp({ context: { renderEmbedTarget: "peekViewer" } });
+        await plugin.onEmbedCall(app, "resetState", {});
+        const result = await plugin.onEmbedCall(
+            app,
+            "saveHistory",
+            Array.from({ length: 5 }, (_, i) => ({
+                url: `https://www.amplenote.com/notes?tag=t${i}`,
+                baseSearch: `in:t${i}`,
+                pinned: true
+            }))
+        );
+        expect(result.history.filter(item => item.pinned)).toHaveLength(3);
+    });
+
+    it("clears history on resetState", async () => {
+        const app = createMockApp({ context: { renderEmbedTarget: "peekViewer" } });
+        await plugin.onEmbedCall(app, "recordHistory", {
+            url: "https://www.amplenote.com/notes?tag=work"
+        });
+        await plugin.onEmbedCall(app, "resetState", {});
+        const html = await plugin.renderEmbed(app);
+        expect(html).toContain('"initialHistory":[]');
+    });
+
     it("preserves embed state across note navigation re-renders without flashing loading HTML, and resets on resetState", async () => {
         const app = createMockApp({ context: { renderEmbedTarget: "peekViewer" } });
         await plugin.onEmbedCall(app, "resetState", {});

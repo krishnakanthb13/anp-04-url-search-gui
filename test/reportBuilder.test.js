@@ -131,6 +131,28 @@ describe("reportBuilder — Regression", () => {
         expect(report).not.toContain("\n- injected");
     });
 
+    it("escapes angle brackets so raw HTML cannot be injected into the report (F6)", () => {
+        const fixedDate = new Date(2026, 11, 4, 9, 0, 0);
+        const report = buildReportSummary(
+            {
+                raw: {
+                    groupIn: "<img src=x onerror=alert(1)>",
+                    noteIn: { name: "<b>bold</b>" },
+                    tagIn: ["<script>alert(1)</script>"]
+                }
+            },
+            "",
+            "https://www.amplenote.com/notes?",
+            fixedDate
+        );
+
+        expect(report).not.toContain("<img src=x");
+        expect(report).not.toContain("<b>bold</b>");
+        expect(report).not.toContain("<script>");
+        expect(report).toContain("&lt;img src=x onerror=alert(1)&gt;");
+        expect(report).toContain("&lt;b&gt;bold&lt;/b&gt;");
+    });
+
     it("reports unrecognized groups from parsed input", () => {
         const fixedDate = new Date(2026, 11, 4, 9, 0, 0);
         const report = buildReportSummary(

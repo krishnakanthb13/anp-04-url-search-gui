@@ -4,6 +4,7 @@ import {
     fetchNoteHandles,
     fetchTagList,
     getEmbedStyleProperties,
+    isAllowedSearchUrl,
     navigateToSearchUrl,
     openFullScreenViewer,
     openPeekViewer,
@@ -250,6 +251,31 @@ describe("amplenoteApi — Embed & GUI Helpers", () => {
         await expect(
             navigateToSearchUrl(rejectedApp, "https://www.amplenote.com/notes?tag=work")
         ).rejects.toThrow("Navigation rejected");
+    });
+
+    it("isAllowedSearchUrl rejects look-alike origins and paths (F5)", () => {
+        expect(isAllowedSearchUrl("https://www.amplenote.com/notes?tag=work")).toBe(true);
+        expect(isAllowedSearchUrl("https://www.amplenote.com/notes/tasks?tag=work")).toBe(true);
+        // Prefix look-alikes that a naive startsWith() would accept.
+        expect(isAllowedSearchUrl("https://www.amplenote.com/notes.attacker.tld/x")).toBe(false);
+        expect(isAllowedSearchUrl("https://www.amplenote.com/notesX?tag=work")).toBe(false);
+        expect(isAllowedSearchUrl("http://www.amplenote.com/notes")).toBe(false);
+        expect(isAllowedSearchUrl("https://www.amplenote.com.evil.com/notes")).toBe(false);
+        expect(isAllowedSearchUrl("https://evil.com/notes?x=https://www.amplenote.com/notes")).toBe(false);
+        expect(isAllowedSearchUrl("not a url")).toBe(false);
+        expect(isAllowedSearchUrl(null)).toBe(false);
+    });
+
+    it("openFullScreenViewer does not throw when plugin-note navigation is rejected (F10)", async () => {
+        const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const app = createMockApp({ navigate: jest.fn().mockResolvedValue(false) });
+            await expect(openFullScreenViewer(app)).resolves.toBeUndefined();
+            expect(app.openEmbed).toHaveBeenCalledWith({ view: "fullscreen" });
+            expect(warnSpy).toHaveBeenCalled();
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 
     it("openPeekViewer opens sidebar embed with options, falls back to numeric aspectRatio, and falls back to full screen on false", async () => {
