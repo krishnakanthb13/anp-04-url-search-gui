@@ -1,4 +1,46 @@
 # Security Audit — anp-04-url-search-gui
+**Date**: 2026-12-04 (Re-audit after full bug/edge-case remediation — see [ds.md](ds.md))
+**Auditor**: Agent
+
+## Summary
+| Severity  | Count |
+|-----------|-------|
+| 🔴 Critical | 0 |
+| 🟡 Warning  | 0 |
+| 🟢 Passed   | 19 |
+
+## Findings
+
+### 🔴 Critical
+- None found.
+
+### 🟡 Warning
+- None remaining.
+
+### 🟢 Passed
+- **Strict navigation origin validation (hardened)**: `isAllowedSearchUrl()` in [lib/amplenoteApi.js](lib/amplenoteApi.js) parses the URL with `new URL()` and requires `https:`, host `www.amplenote.com`, and a `/notes` (or `/notes/...`) path. This replaces a previous `startsWith()` prefix check that would have accepted look-alikes such as `https://www.amplenote.com/notes.attacker.tld` or `…/notesX`. Verified by dedicated tests.
+- **Report angle-bracket escaping (hardened)**: `sanitizeInline()` in [lib/builders/reportBuilder.js](lib/builders/reportBuilder.js) now escapes `<`→`&lt;` and `>`→`&gt;` in addition to collapsing newlines and neutralizing backticks/pipes, so a note name or tag can never inject raw HTML into the saved/shared Markdown report.
+- **Embed HTML, CSS & JSON serialization XSS protection**: `escapeHtml()`, the `<`/U+2028/U+2029 escapes in `buildEmbedScriptBody`/`serializeJsonForScript()`, and `sanitizeStyleProperties()` (`</style` stripped) prevent script/style breakouts; client-side DOM rendering uses `document.createElement` and `textContent` with zero dynamic `innerHTML` assignments.
+- **Safe tag color binding**: tag dots validate colors via `sanitizeHexColor()` (`#rgb`/`#rrggbb` only) before assignment, preventing CSS-value injection through a host-supplied `color`.
+- **Testable embed controller**: the interactive logic is serialized from audited modules (`embedScriptFactory.js`, `embedState.js`) and exercised by a jsdom suite that runs the *actual* rendered `<script>`, so state-handling regressions (include/exclude overlap, stale preview, history) are caught automatically.
+- **Safe Markdown formatting of search query**: `buildReportSummary` formats `baseSearch` inside backtick-sanitized inline code (`` `...` ``) instead of `<...>`.
+- **Markdown link hardening**: `formatMarkdownUrl` percent-escapes `(`/`)` so a URL cannot truncate `[url](url)`.
+- **Best-effort post-open navigation**: `openFullScreenViewer` logs — never throws — if the follow-up plugin-note `app.navigate` is rejected, avoiding false failure reports after the embed is already open.
+- **Documented note-write API**: New report notes are populated with `app.insertNoteContent(..., { atEnd: true })`, falling back to `app.insertContent` only when unavailable.
+- **Resilient, non-speculative side effects**: `filterNotes` and `getTags` failures degrade gracefully to empty option lists, and `replaceSelection === false` throws explicitly.
+- **No hardcoded secrets or credentials**: Scanned all source, UI, test, and bundle files; none present.
+- **No dynamic code execution in the bundle**: No `eval()` / `new Function()` in plugin source or bundle. (`new Function` appears only in the test harness to execute the generated script for coverage.)
+- **No DOM/HTML injection sinks in the bundle**: No dynamic `innerHTML`, `outerHTML`, `document.write`, or `insertAdjacentHTML`.
+- **Pinned HTTPS navigation & encoded URL parameters**: `app.navigate(baseUrl)` only receives URLs built from hardcoded `https://www.amplenote.com/notes` prefixes, scoped by `MODE_SUPPORTED_PARAMS`, with all user values URI-encoded via `encodeURIComponent()`.
+- **No network calls & safe UI-only storage**: Zero `fetch()` / `XMLHttpRequest`. Guarded `localStorage` usage (`"usg_embed_theme"`, `"usg_embed_state"`, `"usg_embed_history"`) stores only non-sensitive theme/filter/history UI state (URLs and queries derived from user-chosen filters); no note content or credentials.
+- **Bounded, validated history state**: `saveHistory` payloads from the embed are re-normalized on the host (`normalizeHistory`) to reject malformed entries and enforce the 20-entry buffer and 3-pin cap, so a tampered iframe payload cannot grow unbounded or inject unexpected fields; pinned entries are plain booleans.
+- **Guarded destructive actions**: Reset, history Clear, and per-row Delete cannot run on a stray single click — `guardDestructiveButton()` arms on the first click and only executes on an explicit second click within 4 seconds, reverting silently otherwise (no data loss from accidental clicks).
+- **Zero runtime npm dependencies in bundle**: All imports are local relative modules; re-bundled cleanly via `node esbuild.js 04`.
+- **Automated pipeline clean**: Prettier `--check`, ESLint (exit `0`), and Jest (9 suites / 137 tests) all pass.
+
+---
+
+# Previous Audit — anp-04-url-search-gui
 **Date**: 2026-12-04 (Re-verified after mode auto-collapse/disable & note-navigation state persistence)
 **Auditor**: Agent
 
