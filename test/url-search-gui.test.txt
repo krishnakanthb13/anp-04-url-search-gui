@@ -2,14 +2,14 @@ Test Report — URL-Search GUI (anp-04-url-search-gui)
 ==========================================================
 Date      : 2026-12-04
 Runner    : NODE_OPTIONS="--experimental-vm-modules" npx jest "anp-04-url-search-gui/test" --verbose --no-color
-Duration  : 14.899 s
+Duration  : 15.342 s
 Raw Log   : url-search-gui.test.log
 
 Summary
 -------
-Total test suites   : 8 PASS
-Total tests         : 95
-Passed              : 95 PASS
+Total test suites   : 9 PASS
+Total tests         : 137
+Passed              : 137 PASS
 Failed              : 0
 Skipped             : 0
 Confidence Score    : 10/10
@@ -17,11 +17,12 @@ Regression Coverage : Yes
 
 Suite Breakdown
 ---------------
-- test/url-search-gui.test.js  : 14/14 PASS (Prompt + appOption/renderEmbed/onEmbedCall + state persistence)
-- test/amplenoteApi.test.js    : 21/21 PASS (API wrappers + Embed/GUI helpers)
-- test/constants.test.js       :  5/5  PASS (Constants, GROUP_OPTIONS categories, EMBED_CONFIG)
-- test/inputParser.test.js     : 19/19 PASS (Prompt parsing + buildCriteriaFromGuiPayload)
+- test/url-search-gui.test.js  : 19/19 PASS (Prompt + appOption/renderEmbed/onEmbedCall + state/history/pinning persistence)
+- test/amplenoteApi.test.js    : 23/23 PASS (API wrappers + new URL() origin guard + Embed/GUI helpers)
+- test/constants.test.js       :  5/5  PASS (Constants, GROUP_OPTIONS categories, MODE_CAPABILITIES, HISTORY_CONFIG, EMBED_CONFIG)
+- test/inputParser.test.js     : 22/22 PASS (Type-based tuple shape detection + prompt parsing + buildCriteriaFromGuiPayload)
 - test/urlBuilder.test.js      : 11/11 PASS (Mode-scoped URLs + Extra Note References)
 - test/queryBuilder.test.js    :  9/9  PASS (Search queries + quoted/escaped note names)
-- test/reportBuilder.test.js   :  9/9  PASS (Markdown report + URL/field escaping)
+- test/reportBuilder.test.js   : 10/10 PASS (Markdown report + URL/field/angle-bracket escaping)
 - test/embedUi.test.js         :  7/7  PASS (8 themes, Collapse/Expand All, mode auto-collapse/disable, state hydration)
+- test/embedScript.test.js     : 31/31 PASS (Pure state/history/pinning/delete/clear + Save to History + two-step confirm guard + real jsdom controller behavior)
